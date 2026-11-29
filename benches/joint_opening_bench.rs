@@ -143,11 +143,13 @@ fn main() {
     if args().any(|arg| arg == "--test") {
         return;
     }
-    let log_size = args()
-        .nth(1)
+    // Cargo appends --bench after any user-supplied arguments.
+    let mut positional = args().skip(1).take_while(|arg| arg != "--bench");
+    let log_size = positional
+        .next()
         .map_or(18, |v| v.parse().expect("log2 witness size"));
-    let runs = args()
-        .nth(2)
+    let runs = positional
+        .next()
         .map_or(5, |v| v.parse().expect("measured runs"));
     assert!((12..=22).contains(&log_size) && runs > 0 && runs % 2 == 1);
     println!("field,witness_elements,opening,commit_prove_ms,receive_verify_ms,proof_kib");
