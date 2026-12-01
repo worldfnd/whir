@@ -2,8 +2,11 @@
 
 use ark_ff::Field;
 
-use super::{Evaluate, LinearForm};
-use crate::algebra::{embedding::Embedding, mixed_dot, multilinear_extend, scalar_mul_add};
+use super::{encode_tag, encode_vector, Evaluate, LinearForm};
+use crate::{
+    algebra::{embedding::Embedding, mixed_dot, multilinear_extend, scalar_mul_add},
+    transcript::Encoding,
+};
 
 /// Linear form as an explicit covector over the field.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -11,7 +14,18 @@ pub struct Covector<F: Field> {
     pub vector: Vec<F>,
 }
 
-impl<F: Field> LinearForm<F> for Covector<F> {
+impl<F: Field + Encoding> Encoding for Covector<F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        encode_tag(&mut out, "whir/covector");
+        encode_vector(&mut out, &self.vector);
+        out
+    }
+}
+
+impl<F: Field + Encoding> LinearForm<F> for Covector<F> {
     fn size(&self) -> usize {
         self.vector.len()
     }
@@ -25,7 +39,7 @@ impl<F: Field> LinearForm<F> for Covector<F> {
     }
 }
 
-impl<F: Field> Covector<F> {
+impl<F: Field + Encoding> Covector<F> {
     pub const fn new(vector: Vec<F>) -> Self {
         Self { vector }
     }
@@ -38,7 +52,10 @@ impl<F: Field> Covector<F> {
     }
 }
 
-impl<M: Embedding> Evaluate<M> for Covector<M::Target> {
+impl<M: Embedding> Evaluate<M> for Covector<M::Target>
+where
+    M::Target: Encoding,
+{
     fn evaluate(&self, embedding: &M, vector: &[M::Source]) -> M::Target {
         assert_eq!(self.vector.len(), vector.len());
         mixed_dot(embedding, &self.vector, vector)

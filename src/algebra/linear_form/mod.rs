@@ -13,9 +13,12 @@ pub use self::{
     covector::Covector, multilinear_extension::MultilinearExtension,
     univariate_evaluation::UnivariateEvaluation,
 };
-use crate::algebra::{
-    embedding::{self, Embedding},
-    fields,
+use crate::{
+    algebra::{
+        embedding::{self, Embedding},
+        fields,
+    },
+    transcript::{codecs::U64, Encoding},
 };
 
 /// Represents a linear function $𝔽^n → 𝔽$ used in WHIR openings.
@@ -25,7 +28,11 @@ use crate::algebra::{
 ///
 /// The `Any` supertrait enables downcasting concrete types (e.g. [`Covector`]) from
 /// `dyn LinearForm<F>`, which the prover uses to recycle covector buffers.
-pub trait LinearForm<F: Field>: Any + Send + Sync {
+///
+/// The [`Encoding`] supertrait binds the form in the transcript. The encoding must start with a
+/// tag unique to the form type (see [`encode_tag`]) and be injective among forms of that type.
+/// The transcript frames it with its length, so it need not be prefix-free.
+pub trait LinearForm<F: Field>: Encoding<Encoded = Vec<u8>> + Any + Send + Sync {
     /// The dimension of the domain of this linear form.
     fn size(&self) -> usize;
 
@@ -64,6 +71,20 @@ pub trait Evaluate<M: Embedding>: LinearForm<M::Target> {
 assert_obj_safe!(LinearForm<fields::Field64>);
 
 assert_obj_safe!(Evaluate<embedding::Basefield<fields::Field64_2>>);
+
+/// Append `U64(tag.len())` and the tag's bytes.
+pub fn encode_tag(out: &mut Vec<u8>, tag: &str) {
+    out.extend_from_slice(&U64(tag.len() as u64).encode());
+    out.extend_from_slice(tag.as_bytes());
+}
+
+/// Append `U64(values.len())` and the encoding of each value.
+pub fn encode_vector<F: Encoding>(out: &mut Vec<u8>, values: &[F]) {
+    out.extend_from_slice(&U64(values.len() as u64).encode());
+    for value in values {
+        out.extend_from_slice(value.encode().as_ref());
+    }
+}
 
 /// Evaluate a form extended with zeros to the Boolean cube described by `point`.
 pub(crate) fn evaluate_padded<F: Field>(form: &dyn LinearForm<F>, point: &[F]) -> F {
