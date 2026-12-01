@@ -49,6 +49,7 @@ pub struct DomainSeparator<'a, I> {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum Interaction {
     ProverMessage(String),
+    PublicMessage(String),
     VerifierMessage(String),
     Hint(String),
 }
@@ -223,6 +224,17 @@ where
         }
     }
 
+    /// Absorb a message the verifier already holds. Nothing goes into the proof.
+    #[cfg_attr(test, track_caller)]
+    pub fn public_message<T>(&mut self, message: &T)
+    where
+        T: Encoding + ?Sized,
+    {
+        #[cfg(debug_assertions)]
+        self.push(Interaction::PublicMessage(type_name::<T>().to_owned()));
+        self.inner.public_message_as(message, T::encode);
+    }
+
     #[cfg_attr(test, track_caller)]
     pub fn prover_hint<T>(&mut self, hint: &T)
     where
@@ -354,6 +366,17 @@ where
         T: ProverMessage,
     {
         (0..len).map(|_| self.prover_message()).collect()
+    }
+
+    /// Absorb a message the prover absorbed with [`ProverState::public_message`].
+    #[cfg_attr(test, track_caller)]
+    pub fn public_message<T>(&mut self, message: &T)
+    where
+        T: Encoding + ?Sized,
+    {
+        #[cfg(debug_assertions)]
+        self.pop_pattern(&Interaction::PublicMessage(type_name::<T>().to_owned()));
+        self.inner.public_message_as(message, T::encode);
     }
 
     #[cfg_attr(test, track_caller)]

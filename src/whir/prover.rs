@@ -17,6 +17,7 @@ use crate::{
         Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage, ProverState, VerifierMessage,
     },
     whir::{
+        claims::Claims,
         commit::CommittedWitness,
         params::ProtocolConfig,
         round::{reduce_prover, ProverRoundState},
@@ -34,6 +35,9 @@ pub struct ProverClaim<F: ark_ff::Field> {
 
 impl<M: Embedding + Default> ProtocolConfig<M> {
     /// Prove the supplied linear evaluations against the committed witness.
+    ///
+    /// Absorbs `linear_forms` and `evaluations` as a public message before the
+    /// RLC challenge. The caller passes the same values to `verify`.
     #[cfg_attr(feature = "tracing", instrument(skip_all, name = "whir::prove"))]
     pub fn prove<H, R>(
         &self,
@@ -49,6 +53,10 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         H: DuplexSpongeInterface<U = u8>,
         R: DuplexSpongeInit<U = u8>,
     {
+        ps.public_message(&Claims {
+            forms: linear_forms,
+            evaluations,
+        });
         let reduced = reduce_prover(self, ps, committed, linear_forms, evaluations, None);
         self.prove_final_opening(ps, reduced)
     }
