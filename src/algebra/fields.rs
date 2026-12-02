@@ -1,12 +1,10 @@
 pub mod goldilocks;
 
-use ark_ff::{
-    Field, Fp128, Fp192, Fp2, Fp256, Fp2Config, Fp3, Fp3Config, MontBackend, MontConfig, PrimeField,
-};
+use ark_ff::{Field, Fp128, Fp192, Fp256, Fp3, Fp3Config, MontBackend, MontConfig, PrimeField};
 use serde::{Deserialize, Serialize};
 use zerocopy::IntoBytes;
 
-pub use self::goldilocks::{Field64, Goldilocks};
+pub use self::goldilocks::{Field64, Field64_2, Goldilocks, Goldilocks2};
 use crate::type_info::TypeInfo;
 
 pub trait FieldWithSize {
@@ -83,21 +81,6 @@ pub type Field192 = Fp192<MontBackend<FConfig192, 3>>;
 #[generator = "3"]
 pub struct FrConfig128;
 pub type Field128 = Fp128<MontBackend<FrConfig128, 2>>;
-
-pub type Field64_2 = Fp2<F2Config64>;
-pub struct F2Config64;
-impl Fp2Config for F2Config64 {
-    type Fp = Field64;
-
-    const NONRESIDUE: Self::Fp = Goldilocks::new(7);
-
-    const FROBENIUS_COEFF_FP2_C1: &'static [Self::Fp] = &[
-        // Fq(7)**(((q^0) - 1) / 2)
-        Goldilocks::new(1),
-        // Fq(7)**(((q^1) - 1) / 2)
-        Goldilocks::new(18_446_744_069_414_584_320),
-    ];
-}
 
 pub type Field64_3 = Fp3<F3Config64>;
 pub struct F3Config64;

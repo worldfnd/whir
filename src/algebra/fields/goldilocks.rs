@@ -1,4 +1,8 @@
 mod ark_compat;
+pub mod ext2;
+mod ext2_ark_compat;
+
+pub use ext2::{Acc2, Field64_2, Goldilocks2};
 
 use core::ops::{Add, AddAssign};
 
@@ -222,24 +226,24 @@ impl Goldilocks<u64> {
 
     #[inline]
     pub(crate) const fn add_impl(self, rhs: Self) -> Self {
-        let (sum, over) = self.0.overflowing_add(rhs.0);
-        let (mut sum, over) = sum.overflowing_add(if over { EPSILON } else { 0 });
-        if over {
-            cold_path();
-            sum += EPSILON;
-        }
-        Self(sum)
+        let b = if rhs.0 >= MODULUS {
+            rhs.0 - MODULUS
+        } else {
+            rhs.0
+        };
+        let (sum, over) = self.0.overflowing_add(b);
+        Self(sum.wrapping_add(if over { EPSILON } else { 0 }))
     }
 
     #[inline]
     pub(crate) const fn sub_impl(self, rhs: Self) -> Self {
-        let (diff, under) = self.0.overflowing_sub(rhs.0);
-        let (mut diff, under) = diff.overflowing_sub(if under { EPSILON } else { 0 });
-        if under {
-            cold_path();
-            diff -= EPSILON;
-        }
-        Self(diff)
+        let b = if rhs.0 >= MODULUS {
+            rhs.0 - MODULUS
+        } else {
+            rhs.0
+        };
+        let (diff, under) = self.0.overflowing_sub(b);
+        Self(diff.wrapping_sub(if under { EPSILON } else { 0 }))
     }
 
     #[inline]
