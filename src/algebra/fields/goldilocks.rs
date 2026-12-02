@@ -8,6 +8,10 @@
 //! - **Canonicalize only when a unique representation is required**, such as
 //!   for comparison, hashing, or serialization.
 mod ark_compat;
+pub mod ext2;
+mod ext2_ark_compat;
+
+pub use ext2::{Acc2, Field64_2, Goldilocks2};
 
 use core::{
     fmt::{self, Debug, Formatter},
@@ -363,13 +367,9 @@ impl Add for Goldilocks<u64> {
 
     #[inline]
     fn add(self, rhs: Self) -> Self {
-        let (sum, over) = self.0.overflowing_add(rhs.0);
-        let (mut sum, over) = sum.overflowing_add(if over { EPSILON } else { 0 });
-        if over {
-            cold_path();
-            sum += EPSILON;
-        }
-        Self(sum)
+        // With `rhs < p` the sum overflows by at most `p - 2`, so one correction suffices.
+        let (sum, over) = self.0.overflowing_add(rhs.reduce_fully());
+        Self(sum.wrapping_add(if over { EPSILON } else { 0 }))
     }
 }
 
@@ -378,13 +378,9 @@ impl Sub for Goldilocks<u64> {
 
     #[inline]
     fn sub(self, rhs: Self) -> Self {
-        let (diff, under) = self.0.overflowing_sub(rhs.0);
-        let (mut diff, under) = diff.overflowing_sub(if under { EPSILON } else { 0 });
-        if under {
-            cold_path();
-            diff -= EPSILON;
-        }
-        Self(diff)
+        // With `rhs < p` a borrow leaves `diff > EPSILON`, so one correction suffices.
+        let (diff, under) = self.0.overflowing_sub(rhs.reduce_fully());
+        Self(diff.wrapping_sub(if under { EPSILON } else { 0 }))
     }
 }
 
