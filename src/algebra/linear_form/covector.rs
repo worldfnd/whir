@@ -39,7 +39,7 @@ impl<F: Field + Encoding> LinearForm<F> for Covector<F> {
     }
 }
 
-impl<F: Field + Encoding> Covector<F> {
+impl<F: Field> Covector<F> {
     pub const fn new(vector: Vec<F>) -> Self {
         Self { vector }
     }
