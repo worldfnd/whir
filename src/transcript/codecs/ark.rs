@@ -1,9 +1,6 @@
 //! Codecs for arkworks fields.
 
-use ark_ff::{
-    AdditiveGroup, BigInteger, Field, Fp, Fp2, Fp2Config, Fp3, Fp3Config, FpConfig, PrimeField,
-};
-use ark_serialize::CanonicalDeserialize;
+use ark_ff::{Field, Fp, Fp2, Fp2Config, Fp3, Fp3Config, FpConfig, PrimeField};
 use spongefish::NargReader;
 
 use super::{Encoding, FromNarg, FromUniform};
@@ -22,33 +19,19 @@ const fn uniform_len(modulus_bits: u32, degree: usize) -> usize {
 
 /// Each base-field limb as `⌈log2(p) / 8⌉` little-endian bytes.
 fn encode_field<F: Field>(value: &F) -> Vec<u8> {
-    let limb = limb_len(F::BasePrimeField::MODULUS_BIT_SIZE);
-    let mut bytes = Vec::with_capacity(limb * F::extension_degree() as usize);
-    for element in value.to_base_prime_field_elements() {
-        let start = bytes.len();
-        bytes.extend_from_slice(&element.into_bigint().to_bytes_le());
-        bytes.resize(start + limb, 0);
-    }
+    let mut bytes = Vec::with_capacity(value.compressed_size());
+    value
+        .serialize_compressed(&mut bytes)
+        .expect("writing to a Vec cannot fail");
     bytes
 }
 
 /// Inverse of [`encode_field`]. Rejects any limb `>= p`, so each element has
 /// exactly one encoding.
 fn field_from_narg<F: Field>(reader: &NargReader<'_>) -> VerificationResult<F> {
-    let limb = limb_len(F::BasePrimeField::MODULUS_BIT_SIZE);
-    let bytes = reader.take(limb * F::extension_degree() as usize)?;
-    let mut canonical = true;
-    let limbs = bytes.chunks_exact(limb).map(|chunk| {
-        F::BasePrimeField::deserialize_compressed(chunk).unwrap_or_else(|_| {
-            canonical = false;
-            F::BasePrimeField::ZERO
-        })
-    });
-    let value = F::from_base_prime_field_elems(limbs);
-    if !canonical {
-        return Err(VerificationError);
-    }
-    value.ok_or(VerificationError)
+    let len = limb_len(F::BasePrimeField::MODULUS_BIT_SIZE) * F::extension_degree() as usize;
+    let bytes = reader.take(len)?;
+    F::deserialize_compressed(bytes).map_err(|_| VerificationError)
 }
 
 fn field_from_uniform<F: Field>(uniform: &[u8]) -> F {
@@ -103,6 +86,8 @@ impl_field_codecs!(
 
 #[cfg(test)]
 mod tests {
+    use ark_ff::BigInteger;
+
     use super::*;
     use crate::{
         algebra::fields::{Field128, Field192, Field256, Field64, Field64_2, Field64_3},
