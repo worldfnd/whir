@@ -1,5 +1,6 @@
 //! End-to-end prove/verify roundtrips and rejection tests for the WHIR protocol.
 
+use ark_ff::{AdditiveGroup, Field};
 use ark_std::rand::{rngs::StdRng, SeedableRng};
 
 use super::{params::ProtocolConfig, FinalClaim, ProverClaim};
@@ -7,7 +8,7 @@ use crate::{
     algebra::{
         embedding::{Basefield, Embedding, Identity},
         fields::{Field256, Field64_2},
-        linear_form::{Evaluate, LinearForm, MultilinearExtension},
+        linear_form::{Covector, Evaluate, LinearForm, MultilinearExtension},
         random_vector,
     },
     buffer::{Buffer, BufferMath, BufferOps},
@@ -408,6 +409,79 @@ fn verify_rejects_wrong_evaluation_multiple_claims() {
         claim.verify(&form_refs)?;
         vs.check_eof()
     });
+}
+
+/// The evaluations must be bound before the RLC challenge `ρ`. Otherwise a
+/// prover who knows `ρ` shifts the first value by `δ` and the second by `-δ/ρ`,
+/// which leaves `v₀ + ρ·v₁` unchanged.
+#[test]
+fn verify_rejects_false_evaluations_with_the_same_combination() {
+    for mode in [Mode::Standard, Mode::ZeroKnowledge] {
+        let config = ProtocolConfig::<SmallEmbed>::derive(small_params(mode, 1 << 12)).unwrap();
+        let Proven {
+            proof,
+            ds,
+            forms,
+            mut values,
+            prover_claim,
+        } = build_and_prove(&config, 2, 13, "verify_rejects_same_combination");
+
+        let form_refs: Vec<&dyn LinearForm<SmallF>> =
+            forms.iter().map(|f| f as &dyn LinearForm<SmallF>).collect();
+        let rho = prover_claim.rlc_coefficients[1];
+        let delta = SmallF::from(42u64);
+        values[0] += delta;
+        values[1] -= delta / rho;
+
+        assert_verify_rejected(|| {
+            let mut vs = VerifierState::new_std(&ds, &proof);
+            let commitment = config.receive_commitment(&mut vs)?;
+            let claim = config.verify(&mut vs, commitment, &form_refs, &values)?;
+            claim.verify(&form_refs)?;
+            vs.check_eof()
+        });
+    }
+}
+
+/// The forms must be bound before the RLC challenge `ρ`. Two statements with
+/// the same values but different forms must get different challenges.
+#[test]
+fn rlc_challenge_depends_on_the_forms() {
+    let config =
+        ProtocolConfig::<SmallEmbed>::derive(small_params(Mode::Standard, 1 << 12)).unwrap();
+    let embedding = <SmallEmbed as Default>::default();
+    let size = config.params().size;
+    let witness = || Buffer::<SmallF>::random(&mut StdRng::seed_from_u64(17), size);
+    let w = witness();
+    let w = w.to_slice();
+
+    let mut rng = StdRng::seed_from_u64(18);
+    let mu = size.trailing_zeros() as usize;
+    let first = MultilinearExtension::new(random_vector::<SmallF>(&mut rng, mu));
+    let second = MultilinearExtension::new(random_vector::<SmallF>(&mut rng, mu));
+
+    // A different linear function with the same value on the witness.
+    let mut weights = vec![SmallF::ZERO; size];
+    first.accumulate(&mut weights, SmallF::ONE);
+    weights[0] += w[1];
+    weights[1] -= w[0];
+    let other = Covector::new(weights);
+    let values = [
+        first.evaluate(&embedding, w),
+        second.evaluate(&embedding, w),
+    ];
+    assert_eq!(other.evaluate(&embedding, w), values[0]);
+
+    let challenges = |form: &dyn LinearForm<SmallF>| {
+        let ds = make_ds("rlc_challenge_depends_on_the_forms");
+        let mut ps = ProverState::new_std(&ds);
+        let committed = config.commit(&mut ps, witness());
+        config
+            .prove(&mut ps, committed, &[form, &second], &values)
+            .rlc_coefficients
+    };
+    assert_eq!(challenges(&first), challenges(&first));
+    assert_ne!(challenges(&first), challenges(&other));
 }
 
 #[test]

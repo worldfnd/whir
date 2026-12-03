@@ -1,6 +1,7 @@
 //! WHIR opening in standard and zero-knowledge modes.
 //! Zero-knowledge mode uses overlaid witness masks and a joint mask commitment.
 
+mod claims;
 mod commit;
 mod joint_opening;
 mod kernel;

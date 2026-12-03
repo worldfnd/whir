@@ -13,8 +13,7 @@ use whir::{
     buffer::Buffer,
     hash::Hash,
     transcript::{
-        codecs::U64, Codec, DomainSeparator, Proof, ProverMessage, ProverState, VerifierMessage,
-        VerifierState,
+        Codec, DomainSeparator, Proof, ProverMessage, ProverState, VerifierMessage, VerifierState,
     },
     DecodingRegime, JointOpeningConfig, Mode, Params, ProverClaim, RateSchedule,
 };
@@ -42,7 +41,9 @@ struct Example<M: Embedding> {
     claim: ProverClaim<M::Target>,
 }
 
-fn example<M>(config: JointOpeningConfig<M>) -> Example<M>
+/// `extra` weights index 1 of the first form, where both witnesses are zero,
+/// so it changes the form but not its value.
+fn example<M>(config: JointOpeningConfig<M>, extra: u64) -> Example<M>
 where
     M: Embedding + Default,
     M::Target: Codec,
@@ -50,7 +51,6 @@ where
     Standard: Distribution<M::Source> + Distribution<M::Target>,
 {
     let n = config.witness_commitment().vector_size();
-    // This fixed instance specifies the two public forms used below.
     let ds = DomainSeparator::protocol(&config).instance(b"joint-two-sparse-forms");
     let mut ps = ProverState::new_std(&ds);
     let mut left = vec![M::Source::ZERO; n];
@@ -68,6 +68,7 @@ where
         weights[n] = M::Target::from(r);
         forms.push(Covector::new(weights));
     }
+    forms[0].vector[1] = M::Target::from(extra);
     let values = vec![
         M::Target::from(2 + 3 * u64::from(challenge[0])),
         M::Target::from(5 + 7 * u64::from(challenge[0])),
@@ -84,7 +85,7 @@ where
     }
 }
 
-fn verify<M>(example: &Example<M>, observe_header: bool) -> Result<(), ()>
+fn verify<M>(example: &Example<M>) -> Result<(), ()>
 where
     M: Embedding + Default,
     M::Target: Codec,
@@ -97,18 +98,6 @@ where
     assert_eq!(vs.prover_message::<Hash>().map_err(|_| ())?, Hash([7; 32]));
     let _ = vs.verifier_message::<[u8; 32]>();
     let joint = first.receive_second(&mut vs).map_err(|_| ())?;
-    if observe_header {
-        assert_eq!(vs.prover_message::<U64>().map_err(|_| ())?.0, 2);
-        assert_eq!(
-            vs.prover_messages_vec::<M::Target>(2).map_err(|_| ())?,
-            example.values
-        );
-        assert_eq!(
-            vs.verifier_message::<M::Target>(),
-            example.claim.rlc_coefficients[1]
-        );
-        return Ok(());
-    }
     let refs: Vec<&dyn LinearForm<M::Target>> = example.forms.iter().map(|f| f as _).collect();
     let claim = joint
         .verify(&mut vs, &refs, &example.values)
@@ -141,56 +130,54 @@ fn rejects<T, E>(run: impl FnOnce() -> Result<T, E>) {
 #[test]
 fn challenge_separated_witnesses_open_in_both_modes_and_embeddings() {
     for mode in [Mode::Standard, Mode::ZeroKnowledge] {
-        verify(&example(config::<Identity<Field256>>(mode, 4096, 2)), false).unwrap();
-        verify(
-            &example(config::<Basefield<Field64_3>>(mode, 4096, 2)),
-            false,
-        )
-        .unwrap();
-        verify(
-            &example(config::<Identity<Field64_3>>(mode, 4096, 2)),
-            false,
-        )
-        .unwrap();
+        verify(&example(config::<Identity<Field256>>(mode, 4096, 2), 0)).unwrap();
+        verify(&example(config::<Basefield<Field64_3>>(mode, 4096, 2), 0)).unwrap();
+        verify(&example(config::<Identity<Field64_3>>(mode, 4096, 2), 0)).unwrap();
     }
 }
 
 #[test]
 fn selector_fold_supports_different_first_blocks_and_immediate_basecases() {
     for (n, first) in [(4096, 3), (2048, 2)] {
-        verify(
-            &example(config::<Identity<Field256>>(Mode::ZeroKnowledge, n, first)),
-            false,
-        )
+        verify(&example(
+            config::<Identity<Field256>>(Mode::ZeroKnowledge, n, first),
+            0,
+        ))
         .unwrap();
     }
 }
 
+/// The forms must be bound before the batching challenge: two pairs of forms
+/// with the same values must get different challenges.
 #[test]
-fn all_claim_values_precede_the_batching_challenge() {
-    for mode in [Mode::Standard, Mode::ZeroKnowledge] {
-        verify(&example(config::<Identity<Field256>>(mode, 4096, 2)), true).unwrap();
-    }
+fn batching_challenge_depends_on_the_forms() {
+    let config = || config::<Identity<Field256>>(Mode::Standard, 4096, 2);
+    let challenges = |extra| example(config(), extra).claim.rlc_coefficients;
+    assert_eq!(challenges(0), challenges(0));
+    assert_ne!(challenges(0), challenges(1));
 }
 
 #[test]
 fn altered_values_and_truncated_proofs_are_rejected() {
     for mode in [Mode::Standard, Mode::ZeroKnowledge] {
-        let mut example = example(config::<Identity<Field256>>(mode, 4096, 2));
+        let mut example = example(config::<Identity<Field256>>(mode, 4096, 2), 0);
         example.values[0] += Field256::ONE;
-        rejects(|| verify(&example, false));
+        rejects(|| verify(&example));
         example.values[0] -= Field256::ONE;
         example
             .proof
             .narg_string
             .truncate(example.proof.narg_string.len() / 2);
-        rejects(|| verify(&example, false));
+        rejects(|| verify(&example));
     }
 }
 
 #[test]
 fn altered_mask_root_is_rejected() {
-    let mut example = example(config::<Identity<Field256>>(Mode::ZeroKnowledge, 4096, 2));
+    let mut example = example(
+        config::<Identity<Field256>>(Mode::ZeroKnowledge, 4096, 2),
+        0,
+    );
     example.proof.narg_string[0] ^= 1;
-    rejects(|| verify(&example, false));
+    rejects(|| verify(&example));
 }

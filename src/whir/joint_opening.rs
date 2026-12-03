@@ -16,7 +16,7 @@ use crate::{
     buffer::{Buffer, BufferMath, BufferOps},
     protocols::irs_commit::{Commitment as IrsCommitment, Witness},
     transcript::{
-        codecs::U64, Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage, ProverState,
+        Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage, ProverState,
         VerificationError, VerificationResult, VerifierState,
     },
 };
@@ -263,7 +263,10 @@ fn check_claims<M: Embedding>(
 }
 
 impl<M: Embedding + Default> JointWitness<'_, M> {
-    /// Open the concatenated witnesses once; callers bind public forms to their instance.
+    /// Open the concatenated witnesses once.
+    ///
+    /// Absorbs `forms` and `values` as a public message before the batching
+    /// challenge. The caller passes the same values to `verify`.
     pub fn prove<H, R>(
         self,
         ps: &mut ProverState<H, R>,
@@ -281,8 +284,6 @@ impl<M: Embedding + Default> JointWitness<'_, M> {
             check_claims(self.config, forms, values).is_ok(),
             "whir joint claims",
         );
-        ps.prover_message(&U64(values.len() as u64));
-        ps.prover_messages(values);
         let reduced = reduce_prover(
             self.config.combined(),
             ps,
@@ -310,14 +311,6 @@ impl<M: Embedding + Default> JointCommitment<'_, M> {
         H: DuplexSpongeInterface<U = u8>,
     {
         check_claims(self.config, forms, values)?;
-        if vs.prover_message::<U64>()?.0 != values.len() as u64 {
-            return Err(VerificationError);
-        }
-        for &value in values {
-            if vs.prover_message::<M::Target>()? != value {
-                return Err(VerificationError);
-            }
-        }
         let reduced = reduce_verifier(
             self.config.combined(),
             vs,

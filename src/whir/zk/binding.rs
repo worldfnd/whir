@@ -8,7 +8,7 @@ use crate::{
         univariate_evaluate,
     },
     transcript::{
-        Codec, DuplexSpongeInit, DuplexSpongeInterface, FromUniform, ProverState,
+        Codec, DuplexSpongeInit, DuplexSpongeInterface, Encoding, FromUniform, ProverState,
         VerificationResult, VerifierMessage, VerifierState,
     },
     whir::params::JointMaskConfig,
@@ -26,7 +26,7 @@ pub(in crate::whir) struct MaskBinding<F: Field> {
     pub(in crate::whir) values: [F; 3],
 }
 
-impl<F: Field> MaskBinding<F> {
+impl<F: Field + Encoding> MaskBinding<F> {
     pub(in crate::whir) fn evaluate(
         &self,
         config: &JointMaskConfig<F>,
@@ -128,7 +128,7 @@ mod tests {
         whir::params::{Mode, Params, ProtocolConfig, RateSchedule},
     };
 
-    fn binding_forms<F: Field>(
+    fn binding_forms<F: Field + Encoding>(
         config: &JointMaskConfig<F>,
         point: F,
         source_degree: u64,
@@ -147,7 +147,7 @@ mod tests {
     ///
     /// The two ranges need not be adjacent in the joint commitment. Their weights
     /// use consecutive powers starting at one, independent of their stored offsets.
-    fn membership_form<F: Field>(config: &JointMaskConfig<F>, point: F) -> Covector<F> {
+    fn membership_form<F: Field + Encoding>(config: &JointMaskConfig<F>, point: F) -> Covector<F> {
         let mut weights = vec![F::ZERO; config.commit.vector_size()];
         let mut power = F::ONE;
         for index in config.witness_masks[0]

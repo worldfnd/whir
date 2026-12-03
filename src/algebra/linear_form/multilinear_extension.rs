@@ -2,9 +2,10 @@
 
 use ark_ff::Field;
 
-use super::{Evaluate, LinearForm};
+use super::{encode_tag, encode_vector, Evaluate, LinearForm};
 use crate::{
     algebra::{embedding::Embedding, eval_eq, mixed_multilinear_extend},
+    transcript::Encoding,
     utils::zip_strict,
 };
 
@@ -26,7 +27,18 @@ impl<F: Field> MultilinearExtension<F> {
     }
 }
 
-impl<F: Field> LinearForm<F> for MultilinearExtension<F> {
+impl<F: Field + Encoding> Encoding for MultilinearExtension<F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        encode_tag(&mut out, "whir/multilinear-extension");
+        encode_vector(&mut out, &self.point);
+        out
+    }
+}
+
+impl<F: Field + Encoding> LinearForm<F> for MultilinearExtension<F> {
     fn size(&self) -> usize {
         1 << self.point.len()
     }
@@ -42,7 +54,10 @@ impl<F: Field> LinearForm<F> for MultilinearExtension<F> {
     }
 }
 
-impl<M: Embedding> Evaluate<M> for MultilinearExtension<M::Target> {
+impl<M: Embedding> Evaluate<M> for MultilinearExtension<M::Target>
+where
+    M::Target: Encoding,
+{
     fn evaluate(&self, embedding: &M, vector: &[M::Source]) -> M::Target {
         mixed_multilinear_extend(embedding, vector, &self.point)
     }

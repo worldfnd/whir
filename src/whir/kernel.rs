@@ -12,6 +12,7 @@ use crate::{
         scalar_mul_add,
     },
     protocols::{basecase::Opening, code_switch::CovectorUpdateParams, sumcheck::SumcheckOpening},
+    transcript::Encoding,
     whir::{params::WitnessMaskConfig, FinalClaim},
 };
 
@@ -50,7 +51,7 @@ impl<'a, F: Field> Kernel<'a, F> {
     }
 }
 
-impl<F: Field> Kernel<'_, F> {
+impl<F: Field + Encoding> Kernel<'_, F> {
     /// A coefficient of the current folded kernel, in most-significant-bit order.
     #[cfg(test)]
     pub(super) fn coefficient(&self, index: usize) -> F {
@@ -268,7 +269,7 @@ mod tests {
         check_mask_prefixes::<Field64_3>();
     }
 
-    fn check_mask_prefixes<F: Field>()
+    fn check_mask_prefixes<F: Field + Encoding>()
     where
         Standard: Distribution<F>,
     {
@@ -331,7 +332,7 @@ mod tests {
         }
     }
 
-    fn assert_mask_prefixes<F: Field>(kernel: &mut Kernel<F>) {
+    fn assert_mask_prefixes<F: Field + Encoding>(kernel: &mut Kernel<F>) {
         for log_polynomials in 0..=kernel.size.trailing_zeros() {
             let num_polynomials = 1 << log_polynomials;
             let message_length = kernel.size / num_polynomials;
