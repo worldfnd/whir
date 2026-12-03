@@ -17,7 +17,6 @@ use crate::{
         Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage, ProverState, VerifierMessage,
     },
     whir::{
-        claims::Claims,
         commit::CommittedWitness,
         params::ProtocolConfig,
         round::{reduce_prover, ProverRoundState},
@@ -53,10 +52,6 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         H: DuplexSpongeInterface<U = u8>,
         R: DuplexSpongeInit<U = u8>,
     {
-        ps.public_message(&Claims {
-            forms: linear_forms,
-            evaluations,
-        });
         let reduced = reduce_prover(self, ps, committed, linear_forms, evaluations, None);
         self.prove_final_opening(ps, reduced)
     }
