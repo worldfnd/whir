@@ -79,10 +79,15 @@ pub fn encode_tag(out: &mut Vec<u8>, tag: &str) {
 }
 
 /// Append `U64(values.len())` and the encoding of each value.
-pub fn encode_vector<F: Encoding>(out: &mut Vec<u8>, values: &[F]) {
+///
+/// Serializes in place: a field's [`Encoding`] is its `serialize_compressed` output.
+pub fn encode_vector<F: Field>(out: &mut Vec<u8>, values: &[F]) {
     out.extend_from_slice(&U64(values.len() as u64).encode());
+    out.reserve(values.first().map_or(0, F::compressed_size) * values.len());
     for value in values {
-        out.extend_from_slice(value.encode().as_ref());
+        value
+            .serialize_compressed(&mut *out)
+            .expect("writing to a Vec cannot fail");
     }
 }
 

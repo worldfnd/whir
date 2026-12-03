@@ -20,11 +20,15 @@ impl<F: Field + Encoding> Encoding for Claims<'_, F> {
     type Encoded = Vec<u8>;
 
     fn encode(&self) -> Self::Encoded {
-        let mut out = U64(self.forms.len() as u64).encode().to_vec();
-        for form in self.forms {
-            let form = form.encode();
+        let forms: Vec<_> = self.forms.iter().map(|form| form.encode()).collect();
+        let size = 8 * (2 + forms.len())
+            + forms.iter().map(Vec::len).sum::<usize>()
+            + self.evaluations.first().map_or(0, F::compressed_size) * self.evaluations.len();
+        let mut out = Vec::with_capacity(size);
+        out.extend_from_slice(&U64(forms.len() as u64).encode());
+        for form in &forms {
             out.extend_from_slice(&U64(form.len() as u64).encode());
-            out.extend_from_slice(&form);
+            out.extend_from_slice(form);
         }
         encode_vector(&mut out, self.evaluations);
         out
