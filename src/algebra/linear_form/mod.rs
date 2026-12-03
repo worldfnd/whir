@@ -30,8 +30,8 @@ use crate::{
 /// `dyn LinearForm<F>`, which the prover uses to recycle covector buffers.
 ///
 /// The [`Encoding`] supertrait binds the form in the transcript. The encoding must start with a
-/// tag unique to the form type (see [`encode_tag`]) and be injective among forms of that type.
-/// The transcript frames it with its length, so it need not be prefix-free.
+/// tag unique to the form type (see [`encode_tag`]); [`Encoding`]'s injective and prefix-free
+/// requirements apply.
 pub trait LinearForm<F: Field>: Encoding<Encoded = Vec<u8>> + Any + Send + Sync {
     /// The dimension of the domain of this linear form.
     fn size(&self) -> usize;
