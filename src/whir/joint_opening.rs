@@ -5,7 +5,6 @@ use ark_std::rand::{distributions::Standard, prelude::Distribution};
 use zeroize::Zeroizing;
 
 use super::{
-    claims::Claims,
     commit::CommittedState,
     params::JointOpeningConfig,
     round::{reduce_prover, reduce_verifier},
@@ -285,10 +284,6 @@ impl<M: Embedding + Default> JointWitness<'_, M> {
             check_claims(self.config, forms, values).is_ok(),
             "whir joint claims",
         );
-        ps.public_message(&Claims {
-            forms,
-            evaluations: values,
-        });
         let reduced = reduce_prover(
             self.config.combined(),
             ps,
@@ -316,10 +311,6 @@ impl<M: Embedding + Default> JointCommitment<'_, M> {
         H: DuplexSpongeInterface<U = u8>,
     {
         check_claims(self.config, forms, values)?;
-        vs.public_message(&Claims {
-            forms,
-            evaluations: values,
-        });
         let reduced = reduce_verifier(
             self.config.combined(),
             vs,

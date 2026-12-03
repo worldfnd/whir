@@ -20,6 +20,7 @@ use crate::{
         VerificationResult, VerifierMessage, VerifierState,
     },
     whir::{
+        claims::Claims,
         commit::{Commitment, CommittedState, CommittedWitness},
         kernel::Kernel,
         params::{JointMaskConfig, ProtocolConfig, RoundConfig, WitnessMaskConfig},
@@ -46,6 +47,8 @@ pub(super) struct VerifierRoundState<'a, F: Field> {
 }
 
 /// Reduce the initial evaluation claims to a final masked witness and mask functional.
+///
+/// Absorbs `forms` and `evaluations` as a public message before the RLC challenge.
 pub(super) fn reduce_prover<M, H, R>(
     config: &ProtocolConfig<M>,
     ps: &mut ProverState<H, R>,
@@ -68,6 +71,7 @@ where
         "linear_forms.len() != evaluations.len()"
     );
     assert!(!forms.is_empty(), "whir requires ≥ 1 linear form");
+    ps.public_message(&Claims { forms, evaluations });
     let claim_weights = geometric_sequence(M::Target::ONE, ps.verifier_message(), forms.len());
     let mut covector = vec![M::Target::ZERO; config.padded_vector_size()];
     for (form, &weight) in forms.iter().zip(&claim_weights) {
@@ -157,6 +161,8 @@ where
 }
 
 /// Replay the rounds without materializing a witness-sized verifier kernel.
+///
+/// Absorbs `forms` and `evaluations` as a public message before the RLC challenge.
 pub(super) fn reduce_verifier<'a, M, H>(
     config: &ProtocolConfig<M>,
     vs: &mut VerifierState<H>,
@@ -179,6 +185,7 @@ where
     );
     assert!(!forms.is_empty(), "whir requires ≥ 1 linear form");
     assert!(forms.iter().all(|form| form.size() <= config.params().size));
+    vs.public_message(&Claims { forms, evaluations });
     let claim_weights = geometric_sequence(M::Target::ONE, vs.verifier_message(), forms.len());
     let sum = evaluations
         .iter()

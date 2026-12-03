@@ -24,7 +24,6 @@ use crate::{
     utils::zip_strict,
     verify,
     whir::{
-        claims::Claims,
         commit::Commitment,
         params::ProtocolConfig,
         round::{reduce_verifier, VerifierRoundState},
@@ -100,10 +99,6 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         Standard: Distribution<M::Target>,
         H: DuplexSpongeInterface<U = u8>,
     {
-        vs.public_message(&Claims {
-            forms: linear_forms,
-            evaluations,
-        });
         let reduced = reduce_verifier(self, vs, commitment, linear_forms, evaluations, None)?;
         self.verify_final_opening(vs, reduced)
     }
@@ -310,10 +305,6 @@ mod tests {
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let mut vs = VerifierState::new_std(&ds, &proof);
                 let commitment = config.receive_commitment(&mut vs)?;
-                vs.public_message(&Claims {
-                    forms: &forms,
-                    evaluations: &values,
-                });
                 let mut state =
                     reduce_verifier(&config, &mut vs, commitment, &forms, &values, None)?;
                 mutate(&mut state);
