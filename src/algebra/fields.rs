@@ -84,18 +84,6 @@ pub type Field192 = Fp192<MontBackend<FConfig192, 3>>;
 pub struct FrConfig128;
 pub type Field128 = Fp128<MontBackend<FrConfig128, 2>>;
 
-// TODO(research): reductions in the Goldilocks extension fields.
-// Both extensions are ark_ff types, so their arithmetic goes through the `Goldilocks<u64>`
-// ark_ff impls and reduces after every base-field multiply (see the module docs of
-// `goldilocks/ark_compat.rs`). A `Field64_3` multiply does 6 base multiplies plus 2
-// multiplies by the non-residue (ark_ff's default `*fe *= NONRESIDUE`), so 8 reductions;
-// a `Field64_2` multiply already uses our `sum_of_products`, so 2 plus 1 for the
-// non-residue. Options to investigate, cheapest first:
-// - override `mul_fp_by_nonresidue_in_place` (non-residue 2 is a doubling, 7 is a small
-//   constant), saving those reductions;
-// - a native extension type built on `mul_wide` and `Acc`: each output coefficient is a
-//   sum of three products, so 3 reductions per `Field64_3` multiply. This replaces the
-//   ark_ff types wherever they are used.
 pub type Field64_2 = Fp2<F2Config64>;
 pub struct F2Config64;
 impl Fp2Config for F2Config64 {

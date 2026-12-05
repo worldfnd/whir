@@ -66,21 +66,18 @@ impl GoldilocksReduce for u128 {
         // Splits `x = lo + hi_lo * 2^64 + hi_hi * 2^96` and applies:
         // - `2^96 ≡ -1 (mod p)` → `t0 = lo - hi_hi` (borrow prob < 2^-33)
         // - `2^64 ≡ 2^32 - 1 (mod p)` → `t1 = (hi_lo << 32) - hi_lo` (shift + sub, no mul)
-        let lo = self as u64;
-        let hi = (self >> 64) as u64;
-        let hi_lo = hi & 0xffff_ffff;
-        let hi_hi = hi >> 32;
-
-        let (mut t0, borrow) = lo.overflowing_sub(hi_hi);
-        if borrow {
-            cold_path();
-            t0 -= EPSILON; // Safe: borrow implies lo < hi_hi < 2^32, so t0 >= p.
+        //
+        // NOTES:
+        // - reduce_delayed gets compiled to the wrong instructions on WASM that why we fallback to direct reduction
+        // - for a small set of values reduce_direct and reduce_delayed have different non-canonical representation
+        #[cfg(target_arch = "wasm32")]
+        {
+            Goldilocks(reduce_direct(self))
         }
-
-        let t1 = (hi_lo << 32) - hi_lo;
-        let (res, carry) = t0.overflowing_add(t1);
-        // Max t0 + t1 = 2^65 - 2^33, so on carry `res <= 2^64 - 2^33` and `res + EPSILON < p`.
-        Goldilocks(if carry { res + EPSILON } else { res })
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Goldilocks(reduce_delayed(self))
+        }
     }
 }
 
@@ -99,6 +96,47 @@ impl GoldilocksReduce for Acc {
 #[inline]
 #[cold]
 const fn cold_path() {}
+
+#[inline]
+// Delay the sub and add of respectively the borrow and carry
+// Delaying correction to shorten the latency chain by 1.
+const fn reduce_delayed(x: u128) -> u64 {
+    let lo = x as u64;
+    let hi = (x >> 64) as u64;
+    let hi_lo = hi & 0xffff_ffff;
+    let hi_hi = hi >> 32;
+
+    let (t0, borrow) = lo.overflowing_sub(hi_hi);
+    let t1 = (hi_lo << 32) - hi_lo;
+    let (res, carry) = t0.overflowing_add(t1);
+
+    res.wrapping_sub(borrow as u64 * EPSILON)
+        .wrapping_add(carry as u64 * EPSILON)
+}
+
+#[inline]
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const fn reduce_direct(x: u128) -> u64 {
+    let lo = x as u64;
+    let hi = (x >> 64) as u64;
+    let hi_lo = hi & 0xffff_ffff;
+    let hi_hi = hi >> 32;
+
+    let (mut t0, borrow) = lo.overflowing_sub(hi_hi);
+    if borrow {
+        cold_path();
+        t0 -= EPSILON; // Safe: borrow implies lo < hi_hi < 2^32, so t0 >= p.
+    }
+
+    let t1 = (hi_lo << 32) - hi_lo;
+    let (res, carry) = t0.overflowing_add(t1);
+    // Max t0 + t1 = 2^65 - 2^33, so on carry `res <= 2^64 - 2^33` and `res + EPSILON < p`.
+    if carry {
+        res + EPSILON
+    } else {
+        res
+    }
+}
 
 /// Manual 64x64 -> 128-bit widening multiplication for `wasm32` (avoids `__multi3`).
 #[inline]
@@ -379,6 +417,10 @@ mod tests {
                 assert_eq!(to_ark(a * b), aa * ab);
                 assert_eq!(to_ark((a.mul_wide(b) + b).reduce_u64()), aa * ab + ab);
                 assert_eq!(widening_mul_manual(a_raw, b_raw), a.mul_wide(b).0);
+                assert_eq!(
+                    to_ark(Goldilocks::new(reduce_direct((a.mul_wide(b) + b).0))),
+                    aa * ab + ab
+                );
             }
         }
     }
@@ -418,6 +460,10 @@ mod tests {
 
             prop_assert_eq!(widening_mul_manual(a_raw, b_raw), a.mul_wide(b).0);
             prop_assert_eq!(widening_square_manual(a_raw), a.square_wide().0);
+            prop_assert_eq!(
+                to_ark(Goldilocks::new(reduce_direct((a.mul_wide(b) + c).0))),
+                aa * ab + ac
+            );
         }
 
         #[test]
