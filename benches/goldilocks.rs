@@ -6,7 +6,7 @@ use ark_ff::{
 use ark_std::rand::{rngs::StdRng, Rng, SeedableRng};
 use divan::{black_box, counter::ItemsCount, Bencher};
 use whir::algebra::fields::{
-    goldilocks::{Acc, Goldilocks, GoldilocksReduce, MODULUS},
+    goldilocks::{Acc, Goldilocks, MODULUS},
     Field64 as CustomF, Field64_3 as CustomF3,
 };
 
