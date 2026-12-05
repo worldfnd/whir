@@ -32,7 +32,7 @@ use ark_std::{
 use num_bigint::BigUint;
 use zeroize::Zeroize;
 
-use super::{Goldilocks, GoldilocksReduce, MODULUS};
+use super::{Acc, Goldilocks, MODULUS};
 
 // ── Comparison, formatting, hashing, zeroize (lazy canonicalization) ────────
 
@@ -111,6 +111,7 @@ impl Neg for Goldilocks<u64> {
 }
 
 macro_rules! impl_op_variants {
+    // By-value impl built from `$body`, plus the reference and assign variants.
     ($trait:ident, $method:ident, $assign_trait:ident, $assign_method:ident, $body:expr) => {
         impl $trait<Self> for Goldilocks<u64> {
             type Output = Self;
@@ -122,6 +123,10 @@ macro_rules! impl_op_variants {
             }
         }
 
+        impl_op_variants!($trait, $method, $assign_trait, $assign_method);
+    };
+    // Reference and assign variants, delegating to the by-value impl.
+    ($trait:ident, $method:ident, $assign_trait:ident, $assign_method:ident) => {
         impl $trait<&Self> for Goldilocks<u64> {
             type Output = Self;
 
@@ -181,16 +186,27 @@ macro_rules! impl_op_variants {
     };
 }
 
-impl_op_variants!(Add, add, AddAssign, add_assign, Goldilocks::add_impl);
-impl_op_variants!(Sub, sub, SubAssign, sub_assign, Goldilocks::sub_impl);
-impl_op_variants!(Mul, mul, MulAssign, mul_assign, Goldilocks::mul_impl);
+// By-value `Add` and `Sub` live in `goldilocks.rs`.
+impl_op_variants!(Add, add, AddAssign, add_assign);
+impl_op_variants!(Sub, sub, SubAssign, sub_assign);
+// ark_ff boundary: forced reduction (`Mul<Self, Output = Self>`); see the module docs.
+impl_op_variants!(Mul, mul, MulAssign, mul_assign, |a, b| {
+    a.mul_wide(b).reduce_u64()
+});
+// ark_ff boundary: forced reduction.
 impl_op_variants!(Div, div, DivAssign, div_assign, |a, b| {
-    a.mul_impl(b.inv_impl().expect("division by zero"))
+    a.mul_wide(b.inv_impl().expect("division by zero"))
+        .reduce_u64()
 });
 
+/// Adds in 128 bits and reduces once at the end, with no per-element overflow
+/// correction. `n` terms below `2^64` sum to less than `n · 2^64`, which fits in a
+/// `u128` for any `n < 2^64`.
+//TODO this breaks the rule that reduction should be done. But it is here due to ark ff
 impl Sum for Goldilocks<u64> {
+    #[inline]
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-        iter.fold(Self::ZERO, Add::add)
+        Goldilocks(iter.map(|x| u128::from(x.0)).sum::<u128>()).reduce_u64()
     }
 }
 
@@ -239,7 +255,7 @@ impl_from_unsigned!(u8, u16, u32, u64);
 impl From<u128> for Goldilocks<u64> {
     #[inline]
     fn from(v: u128) -> Self {
-        v.reduce_u64()
+        Goldilocks(v).reduce_u64()
     }
 }
 
@@ -262,7 +278,7 @@ impl_from_signed!(i8, i16, i32, i64, i128);
 impl From<BigInt<1>> for Goldilocks<u64> {
     #[inline]
     fn from(v: BigInt<1>) -> Self {
-        Self(v.0[0] % MODULUS)
+        Self(v.0[0])
     }
 }
 
@@ -318,7 +334,7 @@ impl AdditiveGroup for Goldilocks<u64> {
 
     #[inline]
     fn double_in_place(&mut self) -> &mut Self {
-        *self = self.add_impl(*self);
+        *self += *self;
         self
     }
 
@@ -387,29 +403,40 @@ impl Field for Goldilocks<u64> {
 
     #[inline]
     fn sum_of_products<const T: usize>(a: &[Self; T], b: &[Self; T]) -> Self {
-        Self::sum_of_products_impl(a, b)
+        // ark_ff boundary: forced reduction, so callers cannot keep accumulating in `Acc`.
+        match T {
+            0 => Self(0),
+            1 => a[0].mul_wide(b[0]).reduce_u64(),
+            _ => {
+                let mut acc = Goldilocks::<Acc>::ZERO;
+                for i in 0..T {
+                    acc += a[i].mul_wide(b[i]);
+                }
+                acc.reduce_u64()
+            }
+        }
     }
 
     #[inline]
     fn square(&self) -> Self {
-        self.square_impl()
+        self.square_wide().reduce_u64()
     }
 
     #[inline]
     fn square_in_place(&mut self) -> &mut Self {
-        *self = self.square_impl();
+        *self = self.square_wide().reduce_u64();
         self
     }
 
     #[inline]
     fn inverse(&self) -> Option<Self> {
-        self.inv_impl()
+        self.inv_impl().map(Goldilocks::reduce_u64)
     }
 
     #[inline]
     fn inverse_in_place(&mut self) -> Option<&mut Self> {
         self.inv_impl().map(|inv| {
-            *self = inv;
+            *self = inv.reduce_u64();
             self
         })
     }
@@ -431,7 +458,7 @@ impl Field for Goldilocks<u64> {
 
     #[inline]
     fn mul_by_base_prime_field(&self, elem: &Self::BasePrimeField) -> Self {
-        self.mul_impl(*elem)
+        self.mul_wide(*elem).reduce_u64()
     }
 }
 
@@ -606,5 +633,34 @@ impl spongefish::NargDeserialize for Goldilocks<u64> {
         let (head, tail) = buf.split_at(8);
         *buf = tail;
         Ok(Self::from_le_bytes_mod_order(head))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::{
+        super::{
+            tests::{to_ark, ArkField64, EDGES},
+            Field64,
+        },
+        *,
+    };
+
+    #[test]
+    fn sum_edge_cases_match_arkworks() {
+        let sum: Field64 = EDGES.iter().copied().map(Goldilocks::new).sum();
+        let ark_sum: ArkField64 = EDGES.iter().map(|&x| ArkField64::from(x % MODULUS)).sum();
+        assert_eq!(to_ark(sum), ark_sum);
+    }
+
+    proptest! {
+        #[test]
+        fn proptest_sum(raws in prop::collection::vec(any::<u64>(), 0..64)) {
+            let sum: Field64 = raws.iter().copied().map(Goldilocks::new).sum();
+            let expected: ArkField64 = raws.iter().map(|&x| ArkField64::from(x % MODULUS)).sum();
+            prop_assert_eq!(to_ark(sum), expected);
+        }
     }
 }
