@@ -6,7 +6,7 @@ use ark_ff::{
 use ark_std::rand::{rngs::StdRng, Rng, SeedableRng};
 use divan::{black_box, counter::ItemsCount, Bencher};
 use whir::algebra::fields::{
-    goldilocks::{Acc, Goldilocks, GoldilocksReduce, MODULUS},
+    goldilocks::{Acc, Goldilocks, MODULUS},
     Field64 as CustomF, Field64_3 as CustomF3,
 };
 
@@ -308,16 +308,19 @@ mod bench_sum_of_products {
 
     const GROUPS: usize = N / 8;
 
+    // The loops write through `iter_mut` rather than `out[g]`. With a bounds check after
+    // the computation, LLVM's InstCombine sinks the branch-free reduction past it and
+    // Reassociate then reorders the multiply-accumulate, making the loop ~10% slower.
     #[divan::bench]
     fn custom(bencher: Bencher) {
         let a = to_field::<CustomF>(&random_raw(10, N));
         let b = to_field::<CustomF>(&random_raw(11, N));
         let mut out = vec![CustomF::ZERO; GROUPS];
         bencher.counter(ItemsCount::new(GROUPS)).bench_local(|| {
-            for (g, (ca, cb)) in a.chunks_exact(8).zip(b.chunks_exact(8)).enumerate() {
+            for (o, (ca, cb)) in out.iter_mut().zip(a.chunks_exact(8).zip(b.chunks_exact(8))) {
                 let ca: &[CustomF; 8] = ca.try_into().unwrap();
                 let cb: &[CustomF; 8] = cb.try_into().unwrap();
-                out[g] = CustomF::sum_of_products(ca, cb);
+                *o = CustomF::sum_of_products(ca, cb);
             }
             black_box(&out);
         });
@@ -329,10 +332,10 @@ mod bench_sum_of_products {
         let b = to_field::<ArkF>(&random_raw(11, N));
         let mut out = vec![ArkF::ZERO; GROUPS];
         bencher.counter(ItemsCount::new(GROUPS)).bench_local(|| {
-            for (g, (ca, cb)) in a.chunks_exact(8).zip(b.chunks_exact(8)).enumerate() {
+            for (o, (ca, cb)) in out.iter_mut().zip(a.chunks_exact(8).zip(b.chunks_exact(8))) {
                 let ca: &[ArkF; 8] = ca.try_into().unwrap();
                 let cb: &[ArkF; 8] = cb.try_into().unwrap();
-                out[g] = ArkF::sum_of_products(ca, cb);
+                *o = ArkF::sum_of_products(ca, cb);
             }
             black_box(&out);
         });
