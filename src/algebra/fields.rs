@@ -86,6 +86,7 @@ pub type Field128 = Fp128<MontBackend<FrConfig128, 2>>;
 
 pub type Field64_2 = Fp2<F2Config64>;
 pub struct F2Config64;
+
 impl Fp2Config for F2Config64 {
     type Fp = Field64;
 
