@@ -586,56 +586,6 @@ impl CanonicalDeserialize for Goldilocks<u64> {
     }
 }
 
-// ── spongefish transcript boilerplate ───────────────────────────────────────
-
-impl spongefish::Unit for Goldilocks<u64> {
-    const ZERO: Self = Self(0);
-}
-
-impl spongefish::Encoding<[u8]> for Goldilocks<u64> {
-    #[inline]
-    fn encode(&self) -> impl AsRef<[u8]> {
-        self.reduce_fully().to_le_bytes()
-    }
-}
-
-/// Stack-allocated 40-byte decoding buffer (8-byte modulus + 32 bytes extra randomness).
-pub struct GoldilocksDecodingBuf([u8; 40]);
-
-impl Default for GoldilocksDecodingBuf {
-    #[inline]
-    fn default() -> Self {
-        Self([0u8; 40])
-    }
-}
-
-impl AsMut<[u8]> for GoldilocksDecodingBuf {
-    #[inline]
-    fn as_mut(&mut self) -> &mut [u8] {
-        &mut self.0
-    }
-}
-
-impl spongefish::Decoding<[u8]> for Goldilocks<u64> {
-    type Repr = GoldilocksDecodingBuf;
-
-    #[inline]
-    fn decode(repr: Self::Repr) -> Self {
-        Self::from_le_bytes_mod_order(&repr.0)
-    }
-}
-
-impl spongefish::NargDeserialize for Goldilocks<u64> {
-    fn deserialize_from_narg(buf: &mut &[u8]) -> spongefish::VerificationResult<Self> {
-        if buf.len() < 8 {
-            return Err(spongefish::VerificationError);
-        }
-        let (head, tail) = buf.split_at(8);
-        *buf = tail;
-        Ok(Self::from_le_bytes_mod_order(head))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
