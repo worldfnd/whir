@@ -2,8 +2,11 @@
 
 use ark_ff::Field;
 
-use super::LinearForm;
-use crate::algebra::{embedding::Embedding, linear_form::Evaluate, mixed_univariate_evaluate};
+use super::{encode_tag, LinearForm};
+use crate::{
+    algebra::{embedding::Embedding, linear_form::Evaluate, mixed_univariate_evaluate},
+    transcript::{codecs::U64, Encoding},
+};
 
 /// Linear form to represent univariate polynomial evaluation.
 ///
@@ -23,7 +26,19 @@ impl<F: Field> UnivariateEvaluation<F> {
     }
 }
 
-impl<F: Field> LinearForm<F> for UnivariateEvaluation<F> {
+impl<F: Field + Encoding> Encoding for UnivariateEvaluation<F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        encode_tag(&mut out, "whir/univariate-evaluation");
+        out.extend_from_slice(&U64(self.size as u64).encode());
+        out.extend_from_slice(self.point.encode().as_ref());
+        out
+    }
+}
+
+impl<F: Field + Encoding> LinearForm<F> for UnivariateEvaluation<F> {
     fn size(&self) -> usize {
         self.size
     }
@@ -72,7 +87,10 @@ impl<F: Field> LinearForm<F> for UnivariateEvaluation<F> {
     }
 }
 
-impl<M: Embedding> Evaluate<M> for UnivariateEvaluation<M::Target> {
+impl<M: Embedding> Evaluate<M> for UnivariateEvaluation<M::Target>
+where
+    M::Target: Encoding,
+{
     fn evaluate(&self, embedding: &M, vector: &[M::Source]) -> M::Target {
         mixed_univariate_evaluate(embedding, vector, self.point)
     }
@@ -91,7 +109,7 @@ mod tests {
         random_vector,
     };
 
-    fn compare_with_dense<F: Field>()
+    fn compare_with_dense<F: Field + Encoding>()
     where
         Standard: Distribution<F>,
     {

@@ -34,6 +34,9 @@ pub struct ProverClaim<F: ark_ff::Field> {
 
 impl<M: Embedding + Default> ProtocolConfig<M> {
     /// Prove the supplied linear evaluations against the committed witness.
+    ///
+    /// Absorbs `linear_forms` and `evaluations` as a public message before the
+    /// RLC challenge. The caller passes the same values to `verify`.
     #[cfg_attr(feature = "tracing", instrument(skip_all, name = "whir::prove"))]
     pub fn prove<H, R>(
         &self,

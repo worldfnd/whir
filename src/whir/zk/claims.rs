@@ -12,6 +12,7 @@ use crate::{
         linear_form::{Covector, Evaluate},
     },
     protocols::{code_switch::CovectorUpdateParams, sumcheck::SumcheckOpening},
+    transcript::Encoding,
     whir::params::WitnessMaskConfig,
 };
 
@@ -25,7 +26,7 @@ pub(in crate::whir) struct MaskClaims<F: Field> {
     pub(in crate::whir) covector: Covector<F>,
 }
 
-impl<F: Field> MaskClaims<F> {
+impl<F: Field + Encoding> MaskClaims<F> {
     pub(in crate::whir) fn new(joint_size: usize) -> Self {
         Self {
             covector: Covector::new(vec![F::ZERO; joint_size]),
@@ -304,7 +305,7 @@ mod tests {
         );
     }
 
-    fn target_mask_matches_direct_powers<F: Field>()
+    fn target_mask_matches_direct_powers<F: Field + Encoding>()
     where
         Standard: Distribution<F>,
     {

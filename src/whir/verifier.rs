@@ -82,6 +82,9 @@ impl<F: ark_ff::Field> FinalClaim<F> {
 
 impl<M: Embedding + Default> ProtocolConfig<M> {
     /// Verify the supplied linear evaluations against the received commitment.
+    ///
+    /// Absorbs `linear_forms` and `evaluations` as a public message before the
+    /// RLC challenge. The caller passes the same values to `prove`.
     #[cfg_attr(feature = "tracing", instrument(skip_all, name = "whir::verify"))]
     pub fn verify<H>(
         &self,

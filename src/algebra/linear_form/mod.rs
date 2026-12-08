@@ -13,9 +13,12 @@ pub use self::{
     covector::Covector, multilinear_extension::MultilinearExtension,
     univariate_evaluation::UnivariateEvaluation,
 };
-use crate::algebra::{
-    embedding::{self, Embedding},
-    fields,
+use crate::{
+    algebra::{
+        embedding::{self, Embedding},
+        fields,
+    },
+    transcript::{codecs::U64, Encoding},
 };
 
 /// Represents a linear function $𝔽^n → 𝔽$ used in WHIR openings.
@@ -25,7 +28,11 @@ use crate::algebra::{
 ///
 /// The `Any` supertrait enables downcasting concrete types (e.g. [`Covector`]) from
 /// `dyn LinearForm<F>`, which the prover uses to recycle covector buffers.
-pub trait LinearForm<F: Field>: Any + Send + Sync {
+///
+/// The [`Encoding`] supertrait binds the form in the transcript. The encoding must start with a
+/// tag unique to the form type (see [`encode_tag`]); [`Encoding`]'s injective and prefix-free
+/// requirements apply.
+pub trait LinearForm<F: Field>: Encoding<Encoded = Vec<u8>> + Any + Send + Sync {
     /// The dimension of the domain of this linear form.
     fn size(&self) -> usize;
 
@@ -64,6 +71,25 @@ pub trait Evaluate<M: Embedding>: LinearForm<M::Target> {
 assert_obj_safe!(LinearForm<fields::Field64>);
 
 assert_obj_safe!(Evaluate<embedding::Basefield<fields::Field64_2>>);
+
+/// Append `U64(tag.len())` and the tag's bytes.
+pub fn encode_tag(out: &mut Vec<u8>, tag: &str) {
+    out.extend_from_slice(&U64(tag.len() as u64).encode());
+    out.extend_from_slice(tag.as_bytes());
+}
+
+/// Append `U64(values.len())` and the encoding of each value.
+///
+/// Serializes in place: a field's [`Encoding`] is its `serialize_compressed` output.
+pub fn encode_vector<F: Field>(out: &mut Vec<u8>, values: &[F]) {
+    out.extend_from_slice(&U64(values.len() as u64).encode());
+    out.reserve(values.first().map_or(0, F::compressed_size) * values.len());
+    for value in values {
+        value
+            .serialize_compressed(&mut *out)
+            .expect("writing to a Vec cannot fail");
+    }
+}
 
 /// Evaluate a form extended with zeros to the Boolean cube described by `point`.
 pub(crate) fn evaluate_padded<F: Field>(form: &dyn LinearForm<F>, point: &[F]) -> F {
