@@ -4,7 +4,10 @@ use ark_ff::{Field, Fp, Fp2, Fp2Config, Fp3, Fp3Config, FpConfig, PrimeField};
 use spongefish::NargReader;
 
 use super::{Encoding, FromNarg, FromUniform};
-use crate::transcript::{VerificationError, VerificationResult};
+use crate::{
+    algebra::fields::Goldilocks,
+    transcript::{VerificationError, VerificationResult},
+};
 
 /// Bytes per base-field limb in the NARG encoding: `⌈log2(p) / 8⌉`.
 const fn limb_len(modulus_bits: u32) -> usize {
@@ -70,6 +73,11 @@ macro_rules! impl_field_codecs {
 
 impl_field_codecs!(
     impl [C: FpConfig<N>, const N: usize] for Fp<C, N>,
+    modulus_bits = <Self as PrimeField>::MODULUS_BIT_SIZE,
+    degree = 1
+);
+impl_field_codecs!(
+    impl [] for Goldilocks<u64>,
     modulus_bits = <Self as PrimeField>::MODULUS_BIT_SIZE,
     degree = 1
 );
