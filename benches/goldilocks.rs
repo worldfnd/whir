@@ -59,7 +59,9 @@ fn to_field<F: PrimeField>(raw: &[u64]) -> Vec<F> {
 }
 
 fn to_fp3<F: PrimeField, C: Fp3Config<Fp = F>>(raw: &[u64]) -> Vec<Fp3<C>> {
-    raw.chunks_exact(3)
+    raw.as_chunks::<3>()
+        .0
+        .iter()
         .map(|c| Fp3::new(F::from(c[0]), F::from(c[1]), F::from(c[2])))
         .collect()
 }
@@ -317,9 +319,10 @@ mod bench_sum_of_products {
         let b = to_field::<CustomF>(&random_raw(11, N));
         let mut out = vec![CustomF::ZERO; GROUPS];
         bencher.counter(ItemsCount::new(GROUPS)).bench_local(|| {
-            for (o, (ca, cb)) in out.iter_mut().zip(a.chunks_exact(8).zip(b.chunks_exact(8))) {
-                let ca: &[CustomF; 8] = ca.try_into().unwrap();
-                let cb: &[CustomF; 8] = cb.try_into().unwrap();
+            for (o, (ca, cb)) in out
+                .iter_mut()
+                .zip(a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0))
+            {
                 *o = CustomF::sum_of_products(ca, cb);
             }
             black_box(&out);
@@ -332,9 +335,10 @@ mod bench_sum_of_products {
         let b = to_field::<ArkF>(&random_raw(11, N));
         let mut out = vec![ArkF::ZERO; GROUPS];
         bencher.counter(ItemsCount::new(GROUPS)).bench_local(|| {
-            for (o, (ca, cb)) in out.iter_mut().zip(a.chunks_exact(8).zip(b.chunks_exact(8))) {
-                let ca: &[ArkF; 8] = ca.try_into().unwrap();
-                let cb: &[ArkF; 8] = cb.try_into().unwrap();
+            for (o, (ca, cb)) in out
+                .iter_mut()
+                .zip(a.as_chunks::<8>().0.iter().zip(b.as_chunks::<8>().0))
+            {
                 *o = ArkF::sum_of_products(ca, cb);
             }
             black_box(&out);
