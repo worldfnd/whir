@@ -18,7 +18,7 @@
 //!     joint_opening.rs  JointOpeningConfig::derive
 //!   commit.rs           ProtocolConfig::commit, receive_commitment
 //!   prover.rs           ProtocolConfig::prove, ProverClaim
-//!   verifier.rs         ProtocolConfig::verify, FinalClaim
+//!   verifier.rs         ProtocolConfig::verify
 //!   round.rs            prover/verifier round loop
 //!   kernel.rs           verifier's implicit kernel
 //!   zk/                 ZK masks: sampling, overlay, binding, claims
@@ -58,8 +58,8 @@ pub use whir::{
         DeriveError, JointOpeningConfig, KneeWeight, Mode, Params, ProtocolConfig, ProtocolSpec,
         RateSchedule,
     },
-    Commitment, CommittedWitness, FinalClaim, FirstCommitment, FirstWitness, JointCommitment,
-    JointWitness, ProverClaim,
+    Commitment, CommittedWitness, FirstCommitment, FirstWitness, JointCommitment, JointWitness,
+    ProverClaim,
 };
 
 #[cfg(test)]

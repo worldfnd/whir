@@ -96,8 +96,6 @@ where
                     .receive_second(&mut vs)
                     .unwrap()
                     .verify(&mut vs, &pair_refs, &values)
-                    .unwrap()
-                    .verify(&pair_refs)
                     .unwrap();
             } else {
                 let handles = [
@@ -107,8 +105,6 @@ where
                 for (handle, &value) in handles.into_iter().zip(&values) {
                     separate
                         .verify(&mut vs, handle, &[&single_form], &[value])
-                        .unwrap()
-                        .verify(&[&single_form])
                         .unwrap();
                 }
             }
