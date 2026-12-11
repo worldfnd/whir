@@ -40,21 +40,15 @@ pub struct Config<'a, F: Field> {
 }
 
 impl<'a, F: Field> Config<'a, F> {
-    /// Standard basecase has no γ challenge — PoW must be `none()`. ZK
-    /// basecase has a γ-combination slot (Lemma 7.4) and may or may not need
-    /// PoW depending on whether the analytic floor already clears the target
-    /// (under unique decoding it often does).
-    pub fn new(
+    /// Standard: the PoW covers the final-query gap, since queries are sized
+    /// for `bits - pow`. ZK: it covers the γ-combination gap (Lemma 7.4) and
+    /// may be `none()` when the analytic floor already clears the target.
+    pub const fn new(
         commit: &'a irs_commit::Config<Identity<F>>,
         sumcheck: sumcheck::Config<F>,
         mode: BasecaseMode,
         pow: proof_of_work::Config,
     ) -> Self {
-        let has_pow = pow != proof_of_work::Config::none();
-        debug_assert!(
-            !matches!(mode, BasecaseMode::Standard) || !has_pow,
-            "Standard basecase has no γ challenge — pow must be none()",
-        );
         Self {
             commit,
             sumcheck,
@@ -115,6 +109,10 @@ impl<'a, F: Field> Config<'a, F> {
 
         let blinding_witness =
             self.maybe_blind_prove(prover_state, &mut vector, witness, &covector, &mut sum);
+        // Grind the final-query gap after the vector is fixed, before the indices are drawn.
+        if !self.is_zk() {
+            self.pow.prove(prover_state);
+        }
 
         let witnesses: Vec<&irs_commit::Witness<F>> = blinding_witness
             .as_ref()
@@ -227,6 +225,9 @@ impl<'a, F: Field> Config<'a, F> {
         let vector = verifier_state.prover_messages_vec(self.commit.vector_size())?;
         let irs_randomness = verifier_state
             .prover_messages_vec(self.commit.mask_length() * self.commit.num_messages())?;
+        if !self.is_zk() {
+            self.pow.verify(verifier_state)?;
+        }
 
         let (commitments, weights): (Vec<&irs_commit::Commitment>, Vec<F>) = match &blind {
             Some((b, gamma)) => (vec![b, commitment], vec![F::ONE, *gamma]),
