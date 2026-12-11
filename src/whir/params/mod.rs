@@ -18,11 +18,8 @@ use crate::{
     },
     decoding::DecodingRegime,
     protocols::{
-        basecase::{BasecaseMode, Config as BasecaseConfig},
-        code_switch::Config as CodeSwitchConfig,
-        irs_commit::Config as IrsConfig,
-        proof_of_work::Config as PowConfig,
-        sumcheck::Config as SumcheckConfig,
+        basecase::Config as BasecaseConfig, code_switch::Config as CodeSwitchConfig,
+        irs_commit::Config as IrsConfig, sumcheck::Config as SumcheckConfig,
     },
 };
 
@@ -117,17 +114,12 @@ impl<M: Embedding> ProtocolConfig<M> {
 
     /// Standard terminal primitive; zero-knowledge mode uses only its sumcheck after blinding the final claim.
     pub(crate) fn basecase(&self) -> BasecaseConfig<'_, M::Target> {
-        BasecaseConfig::new(
+        derive::terminal(
+            self.params(),
             self.final_commit(),
-            derive::terminal(
-                self.params(),
-                self.final_commit(),
-                usize::from(self.has_rounds()),
-            )
-            .unwrap(),
-            BasecaseMode::Standard,
-            PowConfig::none(),
+            usize::from(self.has_rounds()),
         )
+        .unwrap()
     }
 
     pub(crate) const fn joint_masks(&self) -> Option<&JointMaskConfig<M::Target>> {

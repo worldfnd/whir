@@ -174,6 +174,9 @@ fn standard_round_equations_and_layout() {
             assert_close(f64::from(actual.unwrap()), queries);
             assert!(f64::from(bound + first.sumcheck.round_pow().difficulty()) >= 80.0 - 1e-9);
             assert!(queries + f64::from(first.code_switch.pow().difficulty()) >= 80.0 - 1e-9);
+            let final_queries = config.final_commit().rbr_queries();
+            let final_pow = config.basecase().pow().difficulty();
+            assert!(final_queries + f64::from(final_pow) >= 80.0 - 1e-9);
             let mut rate = 2;
             for round in config.first_round().into_iter().chain(config.tail_rounds()) {
                 let source = round.code_switch.source();
