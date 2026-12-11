@@ -36,6 +36,14 @@ pub trait LinearForm<F: Field>: Encoding<Encoded = Vec<u8>> + Any + Send + Sync 
     /// The dimension of the domain of this linear form.
     fn size(&self) -> usize;
 
+    /// Whether [`LinearForm::mle_evaluate`] is sublinear in [`LinearForm::size`].
+    ///
+    /// Succinct forms are evaluated pointwise by the verifier and never materialized
+    /// into a dense vector.
+    fn is_succinct(&self) -> bool {
+        false
+    }
+
     /// Evaluate the linear form as a multi-linear extension in a random point.
     ///
     /// Specifically the computed value should be the linear functional applied to vector given by

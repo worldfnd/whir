@@ -135,7 +135,7 @@ impl<F: Field + Encoding> Kernel<'_, F> {
                 self.accumulate_multilinear_mask(form, mask, scalar, &mut coefficients);
                 continue;
             }
-            if !(form as &dyn Any).is::<UnivariateEvaluation<F>>() {
+            if !form.is_succinct() {
                 if build_dense {
                     let dense = self.dense.get_or_insert_with(|| vec![F::ZERO; self.size]);
                     form.accumulate(&mut dense[..form.size()], weight);

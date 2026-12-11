@@ -43,6 +43,10 @@ impl<F: Field + Encoding> LinearForm<F> for UnivariateEvaluation<F> {
         self.size
     }
 
+    fn is_succinct(&self) -> bool {
+        true
+    }
+
     fn mle_evaluate(&self, point: &[F]) -> F {
         if self.size == 0 {
             return F::ZERO;
