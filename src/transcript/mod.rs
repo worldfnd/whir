@@ -232,7 +232,7 @@ where
     {
         #[cfg(debug_assertions)]
         self.push(Interaction::PublicMessage(type_name::<T>().to_owned()));
-        self.inner.public_message_as(message, T::encode);
+        message.encode_into(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
     }
 
     #[cfg_attr(test, track_caller)]
@@ -376,7 +376,7 @@ where
     {
         #[cfg(debug_assertions)]
         self.pop_pattern(&Interaction::PublicMessage(type_name::<T>().to_owned()));
-        self.inner.public_message_as(message, T::encode);
+        message.encode_into(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
     }
 
     #[cfg_attr(test, track_caller)]

@@ -10,6 +10,7 @@ use crate::{
         eq_weights, geometric_accumulate_prefixes,
         linear_form::{evaluate_padded, LinearForm, MultilinearExtension, UnivariateEvaluation},
         scalar_mul_add,
+        sumcheck_kernels::fold,
     },
     protocols::{basecase::Opening, code_switch::CovectorUpdateParams, sumcheck::SumcheckOpening},
     transcript::Encoding,
@@ -24,6 +25,7 @@ pub(super) struct Kernel<'a, F: Field> {
     pub(super) initial_scale: F,
     pub(super) size: usize,
     terms: Vec<KernelTerm<F>>,
+    dense: Option<Vec<F>>,
 }
 
 struct KernelTerm<F: Field> {
@@ -47,6 +49,7 @@ impl<'a, F: Field> Kernel<'a, F> {
             initial_scale: F::ONE,
             size,
             terms: Vec::new(),
+            dense: None,
         }
     }
 }
@@ -118,18 +121,28 @@ impl<F: Field + Encoding> Kernel<'_, F> {
         }
     }
 
-    fn initial_mask_coefficients(&self, mask: WitnessMaskConfig) -> Vec<F> {
+    fn initial_mask_coefficients(&mut self, mask: WitnessMaskConfig) -> Vec<F> {
         let message_length = self.size / mask.num_polynomials;
         let dimensions = self.size.trailing_zeros() as usize;
         let mut point = self.challenges.clone();
         point.resize(point.len() + dimensions, F::ZERO);
         let mut coefficients =
             vec![F::ZERO; mask.num_polynomials * mask.coefficients_per_polynomial];
+        let build_dense = self.dense.is_none() && self.challenges.is_empty();
         for (&form, &weight) in self.forms.iter().zip(&self.claim_weights) {
             let scalar = self.initial_scale * weight;
             if let Some(form) = (form as &dyn Any).downcast_ref::<MultilinearExtension<F>>() {
                 self.accumulate_multilinear_mask(form, mask, scalar, &mut coefficients);
                 continue;
+            }
+            if !form.is_succinct() {
+                if build_dense {
+                    let dense = self.dense.get_or_insert_with(|| vec![F::ZERO; self.size]);
+                    form.accumulate(&mut dense[..form.size()], weight);
+                }
+                if self.dense.is_some() {
+                    continue;
+                }
             }
             for (polynomial, chunk) in coefficients
                 .chunks_exact_mut(mask.coefficients_per_polynomial)
@@ -144,6 +157,19 @@ impl<F: Field + Encoding> Kernel<'_, F> {
                     }
                     *value += scalar * evaluate_padded(form, &point);
                 }
+            }
+        }
+        if let Some(dense) = &self.dense {
+            for (polynomial, chunk) in coefficients
+                .chunks_exact_mut(mask.coefficients_per_polynomial)
+                .enumerate()
+            {
+                let start = polynomial * message_length;
+                scalar_mul_add(
+                    chunk,
+                    self.initial_scale,
+                    &dense[start..start + chunk.len()],
+                );
             }
         }
         coefficients
@@ -223,6 +249,11 @@ impl<F: Field + Encoding> Kernel<'_, F> {
         self.scale(opening.mask_rlc);
         self.challenges.extend_from_slice(&opening.round_challenges);
         self.size >>= opening.round_challenges.len();
+        if let Some(dense) = &mut self.dense {
+            for &challenge in &opening.round_challenges {
+                fold(dense, challenge);
+            }
+        }
     }
 
     pub(super) fn aggregate(&mut self, update: &CovectorUpdateParams<F>) {
@@ -275,6 +306,7 @@ mod tests {
     {
         let mut rng = StdRng::seed_from_u64(71);
         let dense = Covector::new(random_vector::<F>(&mut rng, 32));
+        let odd_dense = Covector::new(random_vector::<F>(&mut rng, 17));
         let short = UnivariateEvaluation::new(F::from(7), 3);
         let mle = MultilinearExtension::new(random_vector::<F>(&mut rng, 4));
         let zero = MultilinearExtension::new(vec![F::ZERO; 4]);
@@ -282,8 +314,9 @@ mod tests {
         let constant = MultilinearExtension::new(Vec::new());
         let full = MultilinearExtension::new(random_vector::<F>(&mut rng, 6));
         let empty = Covector::new(Vec::new());
-        let forms: [&dyn LinearForm<F>; 8] =
-            [&dense, &short, &mle, &zero, &one, &constant, &full, &empty];
+        let forms: [&dyn LinearForm<F>; 9] = [
+            &dense, &odd_dense, &short, &mle, &zero, &one, &constant, &full, &empty,
+        ];
         let points = [
             F::ZERO,
             F::ONE,
@@ -305,11 +338,13 @@ mod tests {
                         initial_scale: F::from(3),
                         size: 64,
                         terms: Vec::new(),
+                        dense: None,
                     };
                     for batch in challenges.chunks(fold_size).map(Some).chain([None]) {
                         // Check both an empty query set and terms inserted after
                         // different numbers of folds, including zero query weights.
                         assert_mask_prefixes(&mut kernel);
+                        assert_eq!(kernel.dense.as_ref().map(Vec::len), Some(kernel.size));
                         for (index, &point) in points.iter().enumerate() {
                             kernel.terms.push(KernelTerm {
                                 form: UnivariateEvaluation::new(point, kernel.size),

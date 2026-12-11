@@ -21,6 +21,13 @@ pub trait Encoding {
     type Encoded: AsRef<[u8]>;
 
     fn encode(&self) -> Self::Encoded;
+
+    /// Stream the encoded bytes into `out` in chunks.
+    ///
+    /// Must emit the same byte sequence as [`Encoding::encode`].
+    fn encode_into(&self, out: &mut dyn FnMut(&[u8])) {
+        out(self.encode().as_ref());
+    }
 }
 
 /// Parse a prover message from the NARG string.

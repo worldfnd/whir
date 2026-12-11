@@ -20,17 +20,22 @@ impl<F: Field + Encoding> Encoding for Claims<'_, F> {
     type Encoded = Vec<u8>;
 
     fn encode(&self) -> Self::Encoded {
-        let forms: Vec<_> = self.forms.iter().map(|form| form.encode()).collect();
-        let size = 8 * (2 + forms.len())
-            + forms.iter().map(Vec::len).sum::<usize>()
-            + self.evaluations.first().map_or(0, F::compressed_size) * self.evaluations.len();
-        let mut out = Vec::with_capacity(size);
-        out.extend_from_slice(&U64(forms.len() as u64).encode());
-        for form in &forms {
-            out.extend_from_slice(&U64(form.len() as u64).encode());
-            out.extend_from_slice(form);
-        }
-        encode_vector(&mut out, self.evaluations);
+        let mut out = Vec::new();
+        self.encode_into(&mut |bytes| out.extend_from_slice(bytes));
         out
+    }
+
+    /// Stream the encoded claims one form at a time, avoiding assembling all
+    /// encoded forms into a second flat buffer.
+    fn encode_into(&self, out: &mut dyn FnMut(&[u8])) {
+        out(&U64(self.forms.len() as u64).encode());
+        for form in self.forms {
+            let encoded = form.encode();
+            out(&U64(encoded.len() as u64).encode());
+            out(&encoded);
+        }
+        let mut evaluations = Vec::new();
+        encode_vector(&mut evaluations, self.evaluations);
+        out(&evaluations);
     }
 }
