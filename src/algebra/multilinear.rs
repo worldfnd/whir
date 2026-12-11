@@ -13,6 +13,10 @@ pub fn multilinear_extend<F: Field>(evals: &[F], point: &[F]) -> F {
 ///
 /// Supports implicit zero-padding: when `evals.len() < 1 << point.len()`,
 /// the missing tail entries are treated as zeros.
+///
+/// # Panics
+///
+/// If `evals.len() > 1 << point.len()`.
 #[allow(clippy::too_many_lines)]
 pub fn mixed_multilinear_extend<M: Embedding>(
     embedding: &M,
@@ -149,6 +153,7 @@ pub fn mixed_multilinear_extend<M: Embedding>(
         }
     }
 
+    assert!(evals.len() <= 1 << point.len());
     eval_partial(embedding, evals, point)
 }
 

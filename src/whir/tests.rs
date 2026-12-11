@@ -3,7 +3,7 @@
 use ark_ff::{AdditiveGroup, Field};
 use ark_std::rand::{rngs::StdRng, SeedableRng};
 
-use super::{params::ProtocolConfig, FinalClaim, ProverClaim};
+use super::{params::ProtocolConfig, ProverClaim};
 use crate::{
     algebra::{
         embedding::{Basefield, Embedding, Identity},
@@ -97,7 +97,7 @@ fn build_and_prove(
     }
 }
 
-/// Run a full roundtrip: commit → prove → verify → FinalClaim::verify.
+/// Run a full roundtrip: commit → prove → verify.
 /// Panics if anything fails.
 fn full_roundtrip(config: &ProtocolConfig<SmallEmbed>, num_claims: usize, seed: u64, label: &str) {
     let Proven {
@@ -105,33 +105,17 @@ fn full_roundtrip(config: &ProtocolConfig<SmallEmbed>, num_claims: usize, seed: 
         ds,
         forms,
         values,
-        prover_claim,
+        ..
     } = build_and_prove(config, num_claims, seed, label);
     let form_refs: Vec<&dyn LinearForm<SmallF>> =
         forms.iter().map(|f| f as &dyn LinearForm<SmallF>).collect();
 
     let mut vs = VerifierState::new_std(&ds, &proof);
     let commitment = config.receive_commitment(&mut vs).unwrap();
-    let claim = config
+    config
         .verify(&mut vs, commitment, &form_refs, &values)
         .unwrap();
-    claim.verify(&form_refs).expect("FinalClaim::verify failed");
-    assert_prover_claim_matches(&prover_claim, &claim);
     vs.check_eof().unwrap();
-}
-
-fn assert_prover_claim_matches<F: ark_ff::Field>(
-    prover_claim: &ProverClaim<F>,
-    claim: &FinalClaim<F>,
-) {
-    assert_eq!(
-        prover_claim.evaluation_point, claim.evaluation_point,
-        "prover and verifier evaluation points diverged"
-    );
-    assert_eq!(
-        prover_claim.rlc_coefficients, claim.rlc_coefficients,
-        "prover and verifier RLC coefficients diverged"
-    );
 }
 
 // ── Base-field embedding (witness over base prime field, claims over ext) ──
@@ -172,16 +156,14 @@ fn full_roundtrip_mixed(
     let ds = make_ds(label);
     let mut ps = ProverState::new_std(&ds);
     let committed = config.commit(&mut ps, witness);
-    let prover_claim = config.prove(&mut ps, committed, &form_refs, &values);
+    config.prove(&mut ps, committed, &form_refs, &values);
     let proof = ps.proof();
 
     let mut vs = VerifierState::new_std(&ds, &proof);
     let commitment = config.receive_commitment(&mut vs).unwrap();
-    let claim = config
+    config
         .verify(&mut vs, commitment, &form_refs, &values)
         .unwrap();
-    claim.verify(&form_refs).expect("FinalClaim::verify failed");
-    assert_prover_claim_matches(&prover_claim, &claim);
     vs.check_eof().unwrap();
 }
 
@@ -349,8 +331,7 @@ fn verify_rejects_wrong_evaluation_zk() {
     assert_verify_rejected(|| {
         let mut vs = VerifierState::new_std(&ds, &proof);
         let commitment = config.receive_commitment(&mut vs)?;
-        let claim = config.verify(&mut vs, commitment, &form_refs, &wrong_values)?;
-        claim.verify(&form_refs)?;
+        config.verify(&mut vs, commitment, &form_refs, &wrong_values)?;
         vs.check_eof()
     });
 }
@@ -374,8 +355,7 @@ fn verify_rejects_wrong_evaluation_standard() {
     assert_verify_rejected(|| {
         let mut vs = VerifierState::new_std(&ds, &proof);
         let commitment = config.receive_commitment(&mut vs)?;
-        let claim = config.verify(&mut vs, commitment, &form_refs, &wrong_values)?;
-        claim.verify(&form_refs)?;
+        config.verify(&mut vs, commitment, &form_refs, &wrong_values)?;
         vs.check_eof()
     });
 }
@@ -405,8 +385,7 @@ fn verify_rejects_wrong_evaluation_multiple_claims() {
     assert_verify_rejected(|| {
         let mut vs = VerifierState::new_std(&ds, &proof);
         let commitment = config.receive_commitment(&mut vs)?;
-        let claim = config.verify(&mut vs, commitment, &form_refs, &values)?;
-        claim.verify(&form_refs)?;
+        config.verify(&mut vs, commitment, &form_refs, &values)?;
         vs.check_eof()
     });
 }
@@ -436,8 +415,7 @@ fn verify_rejects_false_evaluations_with_the_same_combination() {
         assert_verify_rejected(|| {
             let mut vs = VerifierState::new_std(&ds, &proof);
             let commitment = config.receive_commitment(&mut vs)?;
-            let claim = config.verify(&mut vs, commitment, &form_refs, &values)?;
-            claim.verify(&form_refs)?;
+            config.verify(&mut vs, commitment, &form_refs, &values)?;
             vs.check_eof()
         });
     }
@@ -485,27 +463,13 @@ fn rlc_challenge_depends_on_the_forms() {
 }
 
 #[test]
-fn final_claim_rejects_wrong_form() {
-    // Correct proof + correct verify, but FinalClaim::verify called with a
-    // different form → must be detected.
+fn verify_rejects_wrong_form() {
+    // Correct proof and values, but verify is called with a different form.
     let config =
         ProtocolConfig::<SmallEmbed>::derive(small_params(Mode::ZeroKnowledge, 1 << 12)).unwrap();
     let Proven {
-        proof,
-        ds,
-        forms,
-        values,
-        ..
-    } = build_and_prove(&config, 1, 20, "final_claim_rejects_wrong_form");
-
-    let form_refs: Vec<&dyn LinearForm<SmallF>> =
-        forms.iter().map(|f| f as &dyn LinearForm<SmallF>).collect();
-
-    let mut vs = VerifierState::new_std(&ds, &proof);
-    let commitment = config.receive_commitment(&mut vs).unwrap();
-    let claim = config
-        .verify(&mut vs, commitment, &form_refs, &values)
-        .unwrap();
+        proof, ds, values, ..
+    } = build_and_prove(&config, 1, 20, "verify_rejects_wrong_form");
 
     // Construct a different form at a different evaluation point
     let mut rng = StdRng::seed_from_u64(999);
@@ -514,7 +478,11 @@ fn final_claim_rejects_wrong_form() {
         point: random_vector(&mut rng, mu),
     };
 
-    assert_verify_rejected(|| claim.verify(&[&wrong_form as &dyn LinearForm<SmallF>]));
+    assert_verify_rejected(|| {
+        let mut vs = VerifierState::new_std(&ds, &proof);
+        let commitment = config.receive_commitment(&mut vs)?;
+        config.verify(&mut vs, commitment, &[&wrong_form], &values)
+    });
 }
 
 // ── Negative tests: tampered proof ────────────────────────────────────────
@@ -541,8 +509,7 @@ fn verify_rejects_tampered_proof() {
     assert_verify_rejected(|| {
         let mut vs = VerifierState::new_std(&ds, &proof);
         let commitment = config.receive_commitment(&mut vs)?;
-        let claim = config.verify(&mut vs, commitment, &form_refs, &values)?;
-        claim.verify(&form_refs)?;
+        config.verify(&mut vs, commitment, &form_refs, &values)?;
         vs.check_eof()
     });
 }
@@ -590,16 +557,14 @@ fn large_roundtrip(mode: Mode, seed: u64) {
 
     let mut ps = ProverState::new_std(&ds);
     let committed = config.commit(&mut ps, witness);
-    let prover_claim = config.prove(&mut ps, committed, &form_refs, &values);
+    config.prove(&mut ps, committed, &form_refs, &values);
     let proof = ps.proof();
 
     let mut vs = VerifierState::new_std(&ds, &proof);
     let commitment = config.receive_commitment(&mut vs).unwrap();
-    let claim = config
+    config
         .verify(&mut vs, commitment, &form_refs, &values)
         .unwrap();
-    claim.verify(&form_refs).expect("FinalClaim::verify failed");
-    assert_prover_claim_matches(&prover_claim, &claim);
     vs.check_eof().unwrap();
 }
 

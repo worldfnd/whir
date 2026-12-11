@@ -9,7 +9,7 @@ use super::{
     params::JointOpeningConfig,
     round::{reduce_prover, reduce_verifier},
     zk::{overlay_mask, prove_binding, receive_binding, sample_masks, JointMaskWitness},
-    Commitment, CommittedWitness, FinalClaim, ProverClaim,
+    Commitment, CommittedWitness, ProverClaim,
 };
 use crate::{
     algebra::{embedding::Embedding, linear_form::LinearForm},
@@ -297,13 +297,13 @@ impl<M: Embedding + Default> JointWitness<'_, M> {
 }
 
 impl<M: Embedding + Default> JointCommitment<'_, M> {
-    /// Verify the joint opening; the caller must then check `FinalClaim::verify` and transcript completion.
+    /// Verify the joint opening; the caller then checks transcript completion.
     pub fn verify<H>(
         self,
         vs: &mut VerifierState<H>,
         forms: &[&dyn LinearForm<M::Target>],
         values: &[M::Target],
-    ) -> VerificationResult<FinalClaim<M::Target>>
+    ) -> VerificationResult<()>
     where
         M::Target: Codec,
         M::Source: ProverMessage,
@@ -319,6 +319,9 @@ impl<M: Embedding + Default> JointCommitment<'_, M> {
             values,
             Some((self.config.witness_commitment(), &self.right)),
         )?;
-        self.config.combined().verify_final_opening(vs, reduced)
+        self.config
+            .combined()
+            .verify_final_opening(vs, reduced, forms)?;
+        Ok(())
     }
 }

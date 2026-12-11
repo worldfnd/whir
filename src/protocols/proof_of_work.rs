@@ -22,6 +22,8 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Config {
     pub hash_id: EngineId,
+    /// A nonce passes when its hash, read as a little-endian `u64`, is below
+    /// `threshold`. `u64::MAX` disables the proof of work.
     pub threshold: u64,
 }
 
@@ -132,7 +134,7 @@ impl Config {
                     let output_len = outputs.len();
                     for (output, nonce) in zip_strict(outputs.iter(), (nonce..).take(output_len)) {
                         let value = u64::from_le_bytes(output.0[..8].try_into().unwrap());
-                        if value <= self.threshold {
+                        if value < self.threshold {
                             return Some(nonce);
                         }
                     }
@@ -173,7 +175,7 @@ impl Config {
                         zip_strict(outputs.iter(), (batch_start..).take(output_len))
                     {
                         let value = u64::from_le_bytes(output.0[..8].try_into().unwrap());
-                        if value <= self.threshold {
+                        if value < self.threshold {
                             // We found a solution, store it in the global_min.
                             // Use fetch_min to solve race condition with simultaneous solutions.
                             global_min.fetch_min(nonce, Ordering::SeqCst);
@@ -211,7 +213,7 @@ impl Config {
         let mut output = Hash::default();
         engine.hash_many(64, &input, slice::from_mut(&mut output));
         let value = u64::from_le_bytes(output.0[..8].try_into().unwrap());
-        verify!(value <= self.threshold);
+        verify!(value < self.threshold);
         Ok(())
     }
 }

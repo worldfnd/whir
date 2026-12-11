@@ -13,18 +13,16 @@ use super::transpose;
 ///   [1 0]
 ///   [1 1]
 pub fn wavelet_transform<F: Field>(values: &mut [F]) {
-    debug_assert!(values.len().is_power_of_two());
     wavelet_transform_batch(values, values.len());
 }
 
 pub fn inverse_wavelet_transform<F: Field>(values: &mut [F]) {
-    debug_assert!(values.len().is_power_of_two());
     inverse_wavelet_transform_batch(values, values.len());
 }
 
 pub fn inverse_wavelet_transform_batch<F: Field>(values: &mut [F], size: usize) {
-    debug_assert_eq!(values.len() % size, 0);
-    debug_assert!(size.is_power_of_two());
+    assert!(size.is_power_of_two());
+    assert_eq!(values.len() % size, 0);
     #[cfg(feature = "parallel")]
     if values.len() > workload_size::<F>() && values.len() != size {
         let workload_size = size * std::cmp::max(1, workload_size::<F>() / size);
@@ -33,7 +31,7 @@ pub fn inverse_wavelet_transform_batch<F: Field>(values: &mut [F], size: usize) 
         });
     }
     match size {
-        0 | 1 => {}
+        1 => {}
         2 => {
             for v in values.as_chunks_mut::<2>().0 {
                 v[1] -= v[0];
@@ -59,8 +57,8 @@ pub fn inverse_wavelet_transform_batch<F: Field>(values: &mut [F], size: usize) 
 }
 
 pub fn wavelet_transform_batch<F: Field>(values: &mut [F], size: usize) {
-    debug_assert_eq!(values.len() % size, 0);
-    debug_assert!(size.is_power_of_two());
+    assert!(size.is_power_of_two());
+    assert_eq!(values.len() % size, 0);
     #[cfg(feature = "parallel")]
     if values.len() > workload_size::<F>() && values.len() != size {
         let workload_size = size * std::cmp::max(1, workload_size::<F>() / size);
@@ -69,7 +67,7 @@ pub fn wavelet_transform_batch<F: Field>(values: &mut [F], size: usize) {
         });
     }
     match size {
-        0 | 1 => {}
+        1 => {}
         2 => {
             for v in values.as_chunks_mut::<2>().0 {
                 v[1] += v[0];
