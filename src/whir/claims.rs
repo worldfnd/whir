@@ -16,18 +16,26 @@ pub(super) struct Claims<'a, F: Field> {
     pub evaluations: &'a [F],
 }
 
-impl<F: Field + Encoding> Claims<'_, F> {
-    /// Stream the encoded claims directly into `absorb` one form at a time,
-    /// avoiding assembling all encoded forms into a second flat buffer.
-    pub(super) fn absorb(&self, absorb: &mut dyn FnMut(&[u8])) {
-        absorb(&U64(self.forms.len() as u64).encode());
+impl<F: Field + Encoding> Encoding for Claims<'_, F> {
+    type Encoded = Vec<u8>;
+
+    fn encode(&self) -> Self::Encoded {
+        let mut out = Vec::new();
+        self.encode_into(&mut |bytes| out.extend_from_slice(bytes));
+        out
+    }
+
+    /// Stream the encoded claims one form at a time, avoiding assembling all
+    /// encoded forms into a second flat buffer.
+    fn encode_into(&self, out: &mut dyn FnMut(&[u8])) {
+        out(&U64(self.forms.len() as u64).encode());
         for form in self.forms {
             let encoded = form.encode();
-            absorb(&U64(encoded.len() as u64).encode());
-            absorb(&encoded);
+            out(&U64(encoded.len() as u64).encode());
+            out(&encoded);
         }
         let mut evaluations = Vec::new();
         encode_vector(&mut evaluations, self.evaluations);
-        absorb(&evaluations);
+        out(&evaluations);
     }
 }

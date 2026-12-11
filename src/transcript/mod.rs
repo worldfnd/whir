@@ -232,18 +232,7 @@ where
     {
         #[cfg(debug_assertions)]
         self.push(Interaction::PublicMessage(type_name::<T>().to_owned()));
-        self.inner.public_message_as(message, T::encode);
-    }
-
-    /// Absorb a public message piece by piece without assembling one buffer.
-    #[cfg_attr(test, track_caller)]
-    pub(crate) fn public_message_streamed<T: ?Sized>(
-        &mut self,
-        stream: impl FnOnce(&mut dyn FnMut(&[u8])),
-    ) {
-        #[cfg(debug_assertions)]
-        self.push(Interaction::PublicMessage(type_name::<T>().to_owned()));
-        stream(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
+        message.encode_into(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
     }
 
     #[cfg_attr(test, track_caller)]
@@ -387,18 +376,7 @@ where
     {
         #[cfg(debug_assertions)]
         self.pop_pattern(&Interaction::PublicMessage(type_name::<T>().to_owned()));
-        self.inner.public_message_as(message, T::encode);
-    }
-
-    /// Absorb a public message piece by piece without assembling one buffer.
-    #[cfg_attr(test, track_caller)]
-    pub(crate) fn public_message_streamed<T: ?Sized>(
-        &mut self,
-        stream: impl FnOnce(&mut dyn FnMut(&[u8])),
-    ) {
-        #[cfg(debug_assertions)]
-        self.pop_pattern(&Interaction::PublicMessage(type_name::<T>().to_owned()));
-        stream(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
+        message.encode_into(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
     }
 
     #[cfg_attr(test, track_caller)]

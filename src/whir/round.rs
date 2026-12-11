@@ -71,9 +71,7 @@ where
         "linear_forms.len() != evaluations.len()"
     );
     assert!(!forms.is_empty(), "whir requires ≥ 1 linear form");
-    ps.public_message_streamed::<Claims<'_, M::Target>>(|a| {
-        Claims { forms, evaluations }.absorb(a);
-    });
+    ps.public_message(&Claims { forms, evaluations });
     let claim_weights = geometric_sequence(M::Target::ONE, ps.verifier_message(), forms.len());
     let mut covector = vec![M::Target::ZERO; config.padded_vector_size()];
     for (form, &weight) in forms.iter().zip(&claim_weights) {
@@ -187,9 +185,7 @@ where
     );
     assert!(!forms.is_empty(), "whir requires ≥ 1 linear form");
     assert!(forms.iter().all(|form| form.size() <= config.params().size));
-    vs.public_message_streamed::<Claims<'_, M::Target>>(|a| {
-        Claims { forms, evaluations }.absorb(a);
-    });
+    vs.public_message(&Claims { forms, evaluations });
     let claim_weights = geometric_sequence(M::Target::ONE, vs.verifier_message(), forms.len());
     let sum = evaluations
         .iter()
