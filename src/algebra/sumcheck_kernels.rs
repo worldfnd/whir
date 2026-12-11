@@ -11,7 +11,11 @@ use crate::utils::workload_size;
 
 /// Computes the constant and quadratic coefficient of the sumcheck polynomial.
 ///
-/// Vectors `a` and `b` are implicitly zero-extended to the next power of two.
+/// Both inputs are implicitly zero-extended to the next power of two.
+///
+/// # Panics
+///
+/// If `a` and `b` differ in length.
 pub fn compute_sumcheck_polynomial<F: Field>(a: &[F], b: &[F]) -> (F, F) {
     fn recurse<F: Field>(a0: &[F], a1: &[F], b0: &[F], b1: &[F]) -> (F, F) {
         debug_assert_eq!(a0.len(), b0.len());
@@ -40,9 +44,7 @@ pub fn compute_sumcheck_polynomial<F: Field>(a: &[F], b: &[F]) -> (F, F) {
         (acc0, acc2)
     }
 
-    let non_padded = a.len().min(b.len());
-    let a = &a[..non_padded];
-    let b = &b[..non_padded];
+    assert_eq!(a.len(), b.len());
     if a.is_empty() {
         return (F::ZERO, F::ZERO);
     }
@@ -118,6 +120,10 @@ pub fn fold_and_compute_polynomial<F: Field>(a: &mut Vec<F>, b: &mut Vec<F>, wei
 ///
 /// Computes the same `(c0, c2)` as `compute_sumcheck_polynomial(lift(a), b)`
 /// (the embedding is a ring homomorphism) without materializing the lift.
+///
+/// # Panics
+///
+/// If `a` and `b` differ in length.
 pub fn mixed_compute_sumcheck_polynomial<M: Embedding>(
     embedding: &M,
     a: &[M::Source],
@@ -156,9 +162,7 @@ pub fn mixed_compute_sumcheck_polynomial<M: Embedding>(
         (acc0, acc2)
     }
 
-    let non_padded = a.len().min(b.len());
-    let a = &a[..non_padded];
-    let b = &b[..non_padded];
+    assert_eq!(a.len(), b.len());
     if a.is_empty() {
         return (M::Target::ZERO, M::Target::ZERO);
     }
@@ -260,6 +264,13 @@ pub(crate) mod tests {
 
     type F = Field64;
 
+    /// Unequal lengths used to be truncated silently.
+    #[test]
+    #[should_panic]
+    fn sumcheck_poly_rejects_unequal_lengths() {
+        compute_sumcheck_polynomial(&[F::ONE; 4], &[F::ONE]);
+    }
+
     #[test]
     fn sumcheck_poly_zero_extend() {
         proptest!(|(seed:u64, length in 0_usize..(1 << 14))| {
@@ -270,8 +281,6 @@ pub(crate) mod tests {
             let extended_covector = zero_pad(&covector);
             let expected = compute_sumcheck_polynomial(&extended_vector, &extended_covector);
             assert_eq!(compute_sumcheck_polynomial(&vector, &covector), expected);
-            assert_eq!(compute_sumcheck_polynomial(&extended_vector, &covector), expected);
-            assert_eq!(compute_sumcheck_polynomial(&vector, &extended_covector), expected);
         });
     }
 
