@@ -66,8 +66,7 @@ fn to_fp3<F: PrimeField, C: Fp3Config<Fp = F>>(raw: &[u64]) -> Vec<Fp3<C>> {
         .collect()
 }
 
-#[divan::bench_group(name = "add")]
-mod bench_add {
+mod add {
     use super::*;
 
     #[divan::bench]
@@ -97,8 +96,7 @@ mod bench_add {
     }
 }
 
-#[divan::bench_group(name = "sub")]
-mod bench_sub {
+mod sub {
     use super::*;
 
     #[divan::bench]
@@ -128,8 +126,7 @@ mod bench_sub {
     }
 }
 
-#[divan::bench_group(name = "mul")]
-mod bench_mul {
+mod mul {
     use super::*;
 
     #[divan::bench]
@@ -159,8 +156,7 @@ mod bench_mul {
     }
 }
 
-#[divan::bench_group(name = "mul_chain")]
-mod bench_mul_chain {
+mod mul_chain {
     use super::*;
 
     #[divan::bench]
@@ -188,8 +184,7 @@ mod bench_mul_chain {
     }
 }
 
-#[divan::bench_group(name = "square")]
-mod bench_square {
+mod square {
     use super::*;
 
     #[divan::bench]
@@ -217,8 +212,7 @@ mod bench_square {
     }
 }
 
-#[divan::bench_group(name = "inverse")]
-mod bench_inverse {
+mod inverse {
     use super::*;
 
     #[divan::bench]
@@ -254,8 +248,7 @@ mod bench_inverse {
     }
 }
 
-#[divan::bench_group(name = "mul_add_add")]
-mod bench_mul_add_add {
+mod mul_add_add {
     use super::*;
 
     #[divan::bench]
@@ -304,8 +297,7 @@ mod bench_mul_add_add {
     }
 }
 
-#[divan::bench_group(name = "sum_of_products_8")]
-mod bench_sum_of_products {
+mod sum_of_products_8 {
     use super::*;
 
     const GROUPS: usize = N / 8;
@@ -346,8 +338,7 @@ mod bench_sum_of_products {
     }
 }
 
-#[divan::bench_group(name = "dot_product")]
-mod bench_dot_product {
+mod dot_product {
     use super::*;
 
     #[divan::bench]
@@ -377,8 +368,7 @@ mod bench_dot_product {
     }
 }
 
-#[divan::bench_group(name = "fp3_mul")]
-mod bench_fp3_mul {
+mod fp3_mul {
     use super::*;
 
     #[divan::bench]
