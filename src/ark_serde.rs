@@ -95,7 +95,7 @@ pub mod bigint {
         D: Deserializer<'de>,
     {
         let bytes = super::bytes::deserialize(deserializer)?;
-        if bytes[0] == 0 {
+        if bytes.first() == Some(&0) {
             return Err(D::Error::custom("Bigint has leading zeros."));
         }
         if bytes.len() > T::NUM_LIMBS * 8 {
@@ -185,7 +185,7 @@ pub mod field {
 
 #[cfg(test)]
 mod tests {
-    use ark_ff::{BigInteger, Field, PrimeField, UniformRand};
+    use ark_ff::{AdditiveGroup, BigInteger, Field, PrimeField, UniformRand};
     use serde::{Deserialize, Serialize};
 
     use crate::{
@@ -200,6 +200,7 @@ mod tests {
 
         test_serde(&Wrapper(Field256::MODULUS));
         test_serde(&Wrapper(Field64::MODULUS));
+        test_serde(&Wrapper(<Field64 as PrimeField>::BigInt::from(0_u64)));
     }
 
     #[test]
@@ -212,5 +213,7 @@ mod tests {
         test_serde(&Wrapper(Field256::rand(&mut rng)));
         test_serde(&Wrapper(Field64::rand(&mut rng)));
         test_serde(&Wrapper(Field64_3::rand(&mut rng)));
+        test_serde(&Wrapper(Field64::ZERO));
+        test_serde(&Wrapper(Field64_3::ZERO));
     }
 }
