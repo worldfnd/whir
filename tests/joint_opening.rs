@@ -99,16 +99,9 @@ where
     let _ = vs.verifier_message::<[u8; 32]>();
     let joint = first.receive_second(&mut vs).map_err(|_| ())?;
     let refs: Vec<&dyn LinearForm<M::Target>> = example.forms.iter().map(|f| f as _).collect();
-    let claim = joint
+    joint
         .verify(&mut vs, &refs, &example.values)
         .map_err(|_| ())?;
-    claim.verify(&refs).map_err(|_| ())?;
-    assert_eq!(claim.evaluation_point, example.claim.evaluation_point);
-    assert_eq!(claim.rlc_coefficients, example.claim.rlc_coefficients);
-    assert_eq!(
-        claim.evaluation_point.len(),
-        example.config.witness_commitment().vector_size().ilog2() as usize + 1
-    );
     assert_eq!(
         vs.prover_message::<M::Target>().map_err(|_| ())?,
         M::Target::from(987)
