@@ -24,7 +24,7 @@ WHIR is an interactive oracle proof of proximity for constrained Reed–Solomon 
 
 This crate runs one protocol in two modes:
 
-- `Mode::Standard`: Unique, Johnson, or Capacity decoding.
+- `Mode::Standard`: Unique, Johnson, or Capacity decoding. Capacity is conjectural, and the conjecture has counterexamples in its general form. Use Johnson for production.
 - `Mode::ZeroKnowledge`: masks the witness so the proof reveals nothing beyond the claimed values. Requires Johnson decoding.
 
 `JointOpeningConfig` opens two separately committed vectors with one proof.
@@ -145,7 +145,7 @@ Options:
   -k, --fold <FOLDING_FACTOR>
           [default: 4]
       --decoding-regime <DECODING_REGIME>
-          Reed–Solomon decoding regime: Unique, Johnson, or Capacity [default: Johnson]
+          Reed–Solomon decoding regime: Unique, Johnson, or Capacity (conjectural) [default: Johnson]
   -f, --field <FIELD>
           [default: Goldilocks3]
       --hash <HASH>

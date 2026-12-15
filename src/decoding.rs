@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 pub enum DecodingRegime {
     Unique,
     Johnson,
+    /// Conjectural (STIR Conjecture 5.6), with counterexamples in its general
+    /// form ([ePrint 2025/2010], [ePrint 2025/2046], [ePrint 2026/782]). Use
+    /// `Johnson` in production.
     Capacity,
 }
 

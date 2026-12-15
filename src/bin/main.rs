@@ -50,7 +50,7 @@ struct Args {
     #[arg(short = 'k', long = "fold", default_value = "4")]
     folding_factor: usize,
 
-    /// Reed–Solomon decoding regime: Unique, Johnson, or Capacity.
+    /// Reed–Solomon decoding regime: Unique, Johnson, or Capacity (conjectural).
     #[arg(long = "decoding-regime", default_value = "Johnson", value_parser = parse_regime)]
     decoding_regime: DecodingRegime,
 
