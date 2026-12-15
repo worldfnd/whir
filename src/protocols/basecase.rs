@@ -289,13 +289,15 @@ impl<'a, F: Field> Config<'a, F> {
 #[cfg(test)]
 mod tests {
     use ark_std::rand::{rngs::StdRng, SeedableRng};
-    use proptest::{bool, prelude::Strategy, proptest};
+    use proptest::{bool, prelude::Strategy, prop_assert, proptest};
     #[cfg(feature = "tracing")]
     use tracing::instrument;
 
     use super::*;
     use crate::{
         algebra::fields,
+        bits::Bits,
+        hash::BLAKE3,
         protocols::proof_of_work,
         transcript::{codecs::U64, DomainSeparator},
     };
@@ -360,7 +362,7 @@ mod tests {
                 bool::weighted(0.8),
             )
         });
-        proptest!(|(seed: u64, (commit, is_zk) in configs)| {
+        proptest!(|(seed: u64, (commit, is_zk) in configs, pow in proof_of_work::Config::arbitrary())| {
             let config = Config::new(
                 &commit,
                 sumcheck::Config::new(
@@ -370,9 +372,53 @@ mod tests {
                     sumcheck::SumcheckMode::Standard,
                 ),
                 if is_zk { BasecaseMode::ZeroKnowledge } else { BasecaseMode::Standard },
-                proof_of_work::Config::none(),
+                pow,
             );
             test_config(seed, &config);
+        });
+    }
+
+    /// A Standard-mode proof without the final-query PoW must be rejected.
+    #[test]
+    fn standard_verify_rejects_missing_pow() {
+        type F = fields::Field64;
+        crate::test_utils::init();
+        let pow = proof_of_work::Config::grind_to(Bits::new(30.0), Bits::new(0.0), BLAKE3).unwrap();
+        // Size 0 returns before the PoW: there is nothing to open.
+        let commits = (1_usize..1 << 10, 0_usize..1 << 10).prop_flat_map(|(size, mask_length)| {
+            irs_commit::Config::arbitrary(Identity::<F>::new(), 1, size, mask_length, 1)
+        });
+        proptest!(|(seed: u64, commit in commits)| {
+            let sumcheck = sumcheck::Config::new(
+                commit.vector_size(),
+                proof_of_work::Config::none(),
+                commit.vector_size().next_power_of_two().trailing_zeros() as usize,
+                sumcheck::SumcheckMode::Standard,
+            );
+            let prover = Config::new(
+                &commit,
+                sumcheck.clone(),
+                BasecaseMode::Standard,
+                proof_of_work::Config::none(),
+            );
+            let verifier = Config::new(&commit, sumcheck, BasecaseMode::Standard, pow);
+
+            let instance = U64(seed);
+            let ds = DomainSeparator::protocol(&prover)
+                .session(&format!("Test at {}:{}", file!(), line!()))
+                .instance(&instance);
+            let mut rng = StdRng::seed_from_u64(seed);
+            let vector = Buffer::random(&mut rng, prover.size());
+            let covector = Buffer::random(&mut rng, prover.size());
+            let sum = vector.dot(&covector);
+            let mut prover_state = ProverState::new_std(&ds);
+            let witness = commit.commit(&mut prover_state, &[&vector]);
+            let _ = prover.prove(&mut prover_state, vector, &witness, covector, sum);
+            let proof = prover_state.proof();
+
+            let mut verifier_state = VerifierState::new_std(&ds, &proof);
+            let commitment = commit.receive_commitment(&mut verifier_state).unwrap();
+            prop_assert!(verifier.verify(&mut verifier_state, &commitment, sum).is_err());
         });
     }
 
