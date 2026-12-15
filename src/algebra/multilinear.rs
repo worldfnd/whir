@@ -16,7 +16,7 @@ pub fn multilinear_extend<F: Field>(evals: &[F], point: &[F]) -> F {
 ///
 /// # Panics
 ///
-/// If `evals.len() > 1 << point.len()`.
+/// If `point.len() >= usize::BITS` or `evals.len() > 1 << point.len()`.
 #[allow(clippy::too_many_lines)]
 pub fn mixed_multilinear_extend<M: Embedding>(
     embedding: &M,
@@ -153,7 +153,7 @@ pub fn mixed_multilinear_extend<M: Embedding>(
         }
     }
 
-    assert!(evals.len() <= 1 << point.len());
+    assert!(point.len() < usize::BITS as usize && evals.len() <= 1 << point.len());
     eval_partial(embedding, evals, point)
 }
 
