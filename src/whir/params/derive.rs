@@ -13,8 +13,10 @@ use crate::{
         embedding::{Embedding, Identity},
         fields::FieldWithSize,
     },
+    bits::Bits,
     decoding::rate,
     protocols::{
+        basecase::{BasecaseMode, Config as BasecaseConfig},
         code_switch::{CodeSwitchMode, Config as CodeSwitchConfig},
         irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
         sumcheck::{Config as SumcheckConfig, SumcheckMaskLen, SumcheckMode},
@@ -132,20 +134,27 @@ pub(super) fn round<'a, M: Embedding>(
     })
 }
 
-pub(super) fn terminal<F: Field>(
+pub(super) fn terminal<'a, F: Field>(
     spec: &Params,
-    code: &IrsConfig<Identity<F>>,
+    code: &'a IrsConfig<Identity<F>>,
     incoming: usize,
-) -> Result<SumcheckConfig<F>> {
+) -> Result<BasecaseConfig<'a, F>> {
     if spec.mode.is_zk() {
         WitnessMaskConfig::for_code(code, incoming)?;
     }
     let (bits, _) = round_bits(code, None, 1, spec.mode)?;
-    Ok(SumcheckConfig::new(
+    let sumcheck = SumcheckConfig::new(
         code.vector_size(),
         grind_to_at(spec, bits, "final sumcheck")?,
         code.vector_size().ilog2() as usize,
         SumcheckMode::Standard,
+    );
+    let pow = grind_to_at(spec, Bits::new(code.rbr_queries()), "final queries")?;
+    Ok(BasecaseConfig::new(
+        code,
+        sumcheck,
+        BasecaseMode::Standard,
+        pow,
     ))
 }
 

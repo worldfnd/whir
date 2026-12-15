@@ -40,21 +40,15 @@ pub struct Config<'a, F: Field> {
 }
 
 impl<'a, F: Field> Config<'a, F> {
-    /// Standard basecase has no γ challenge — PoW must be `none()`. ZK
-    /// basecase has a γ-combination slot (Lemma 7.4) and may or may not need
-    /// PoW depending on whether the analytic floor already clears the target
-    /// (under unique decoding it often does).
-    pub fn new(
+    /// Standard: the PoW covers the final-query gap, since queries are sized
+    /// for `bits - pow`. ZK: it covers the γ-combination gap (Lemma 7.4) and
+    /// may be `none()` when the analytic floor already clears the target.
+    pub const fn new(
         commit: &'a irs_commit::Config<Identity<F>>,
         sumcheck: sumcheck::Config<F>,
         mode: BasecaseMode,
         pow: proof_of_work::Config,
     ) -> Self {
-        let has_pow = pow != proof_of_work::Config::none();
-        debug_assert!(
-            !matches!(mode, BasecaseMode::Standard) || !has_pow,
-            "Standard basecase has no γ challenge — pow must be none()",
-        );
         Self {
             commit,
             sumcheck,
@@ -115,6 +109,10 @@ impl<'a, F: Field> Config<'a, F> {
 
         let blinding_witness =
             self.maybe_blind_prove(prover_state, &mut vector, witness, &covector, &mut sum);
+        // Grind the final-query gap after the vector is fixed, before the indices are drawn.
+        if !self.is_zk() {
+            self.pow.prove(prover_state);
+        }
 
         let witnesses: Vec<&irs_commit::Witness<F>> = blinding_witness
             .as_ref()
@@ -227,6 +225,9 @@ impl<'a, F: Field> Config<'a, F> {
         let vector = verifier_state.prover_messages_vec(self.commit.vector_size())?;
         let irs_randomness = verifier_state
             .prover_messages_vec(self.commit.mask_length() * self.commit.num_messages())?;
+        if !self.is_zk() {
+            self.pow.verify(verifier_state)?;
+        }
 
         let (commitments, weights): (Vec<&irs_commit::Commitment>, Vec<F>) = match &blind {
             Some((b, gamma)) => (vec![b, commitment], vec![F::ONE, *gamma]),
@@ -287,14 +288,18 @@ impl<'a, F: Field> Config<'a, F> {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
     use ark_std::rand::{rngs::StdRng, SeedableRng};
-    use proptest::{bool, prelude::Strategy, proptest};
+    use proptest::{bool, prelude::Strategy, prop_assert, proptest};
     #[cfg(feature = "tracing")]
     use tracing::instrument;
 
     use super::*;
     use crate::{
         algebra::fields,
+        bits::Bits,
+        hash::BLAKE3,
         protocols::proof_of_work,
         transcript::{codecs::U64, DomainSeparator},
     };
@@ -359,7 +364,7 @@ mod tests {
                 bool::weighted(0.8),
             )
         });
-        proptest!(|(seed: u64, (commit, is_zk) in configs)| {
+        proptest!(|(seed: u64, (commit, is_zk) in configs, pow in proof_of_work::Config::arbitrary())| {
             let config = Config::new(
                 &commit,
                 sumcheck::Config::new(
@@ -369,9 +374,57 @@ mod tests {
                     sumcheck::SumcheckMode::Standard,
                 ),
                 if is_zk { BasecaseMode::ZeroKnowledge } else { BasecaseMode::Standard },
-                proof_of_work::Config::none(),
+                pow,
             );
             test_config(seed, &config);
+        });
+    }
+
+    /// A Standard-mode proof without the final-query PoW must be rejected.
+    #[test]
+    fn standard_verify_rejects_missing_pow() {
+        type F = fields::Field64;
+        crate::test_utils::init();
+        let pow = proof_of_work::Config::grind_to(Bits::new(30.0), Bits::new(0.0), BLAKE3).unwrap();
+        // Size 0 returns before the PoW: there is nothing to open.
+        let commits = (1_usize..1 << 10, 0_usize..1 << 10).prop_flat_map(|(size, mask_length)| {
+            irs_commit::Config::arbitrary(Identity::<F>::new(), 1, size, mask_length, 1)
+        });
+        proptest!(|(seed: u64, commit in commits)| {
+            let sumcheck = sumcheck::Config::new(
+                commit.vector_size(),
+                proof_of_work::Config::none(),
+                commit.vector_size().next_power_of_two().trailing_zeros() as usize,
+                sumcheck::SumcheckMode::Standard,
+            );
+            let prover = Config::new(
+                &commit,
+                sumcheck.clone(),
+                BasecaseMode::Standard,
+                proof_of_work::Config::none(),
+            );
+            let verifier = Config::new(&commit, sumcheck, BasecaseMode::Standard, pow);
+
+            let instance = U64(seed);
+            let ds = DomainSeparator::protocol(&prover)
+                .session(&format!("Test at {}:{}", file!(), line!()))
+                .instance(&instance);
+            let mut rng = StdRng::seed_from_u64(seed);
+            let vector = Buffer::random(&mut rng, prover.size());
+            let covector = Buffer::random(&mut rng, prover.size());
+            let sum = vector.dot(&covector);
+            let mut prover_state = ProverState::new_std(&ds);
+            let witness = commit.commit(&mut prover_state, &[&vector]);
+            let _ = prover.prove(&mut prover_state, vector, &witness, covector, sum);
+            let proof = prover_state.proof();
+
+            let mut verifier_state = VerifierState::new_std(&ds, &proof);
+            let commitment = commit.receive_commitment(&mut verifier_state).unwrap();
+            // `verifier_panics` turns the rejection into a panic.
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                verifier.verify(&mut verifier_state, &commitment, sum)
+            }));
+            prop_assert!(!matches!(result, Ok(Ok(_))));
         });
     }
 
