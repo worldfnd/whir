@@ -319,9 +319,7 @@ impl<M: Embedding + Default> JointCommitment<'_, M> {
             values,
             Some((self.config.witness_commitment(), &self.right)),
         )?;
-        self.config
-            .combined()
-            .verify_final_opening(vs, reduced, forms)?;
+        self.config.combined().verify_final_opening(vs, reduced)?;
         Ok(())
     }
 }

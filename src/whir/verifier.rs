@@ -69,7 +69,7 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         H: DuplexSpongeInterface<U = u8>,
     {
         let reduced = reduce_verifier(self, vs, commitment, linear_forms, evaluations, None)?;
-        self.verify_final_opening(vs, reduced, linear_forms)?;
+        self.verify_final_opening(vs, reduced)?;
         Ok(())
     }
 
@@ -82,7 +82,6 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         &self,
         vs: &mut VerifierState<H>,
         state: VerifierRoundState<'_, M::Target>,
-        linear_forms: &[&dyn LinearForm<M::Target>],
     ) -> VerificationResult<FinalClaim<M::Target>>
     where
         M::Target: Codec,
@@ -102,13 +101,9 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
             assert!(state.masks.is_none());
             basecase.verify(vs, &state.irs, state.sum)?
         };
+        let forms = state.kernel.forms;
         let claim = state.kernel.finish(&opening, self.params().size);
-        assert_eq!(
-            linear_forms.len(),
-            claim.rlc_coefficients.len(),
-            "linear_forms.len() must match rlc_coefficients.len()"
-        );
-        let form_mle_sum: M::Target = linear_forms
+        let form_mle_sum: M::Target = forms
             .iter()
             .zip(&claim.rlc_coefficients)
             .map(|(form, &g)| g * evaluate_padded(*form, &claim.evaluation_point))
@@ -296,7 +291,7 @@ mod tests {
                 let mut state =
                     reduce_verifier(&config, &mut vs, commitment, &forms, &values, None)?;
                 mutate(&mut state);
-                let claim = config.verify_final_opening(&mut vs, state, &forms)?;
+                let claim = config.verify_final_opening(&mut vs, state)?;
                 assert_eq!(claim.evaluation_point, prover_claim.evaluation_point);
                 assert_eq!(claim.evaluation_point.len(), size.trailing_zeros() as usize);
                 assert_eq!(claim.rlc_coefficients, prover_claim.rlc_coefficients);
