@@ -30,15 +30,7 @@ use crate::{
     },
 };
 
-/// Output of [`ProtocolConfig::verify`].
-///
-/// The verifier has completed all round checks. The caller must finish
-/// verification by checking that the input forms evaluate to the claimed value:
-///
-/// ```text
-/// initial_claim_scale × Σ_j rlc_coefficients[j] × form_j.mle_evaluate(evaluation_point) == linear_forms_contribution
-/// ```
-#[must_use]
+/// The verifier's claim after all round checks, before the input forms are evaluated.
 #[derive(Clone, Debug)]
 pub struct FinalClaim<F: ark_ff::Field> {
     /// Sumcheck challenges for the original witness dimensions, excluding leading
@@ -54,37 +46,14 @@ pub struct FinalClaim<F: ark_ff::Field> {
     pub rlc_coefficients: Vec<F>,
 }
 
-impl<F: ark_ff::Field> FinalClaim<F> {
-    /// Complete the verification started by [`ProtocolConfig::verify`].
-    ///
-    /// Checks `initial_claim_scale × Σ_j rlc_coefficients[j] × form_j.mle_evaluate(evaluation_point) == linear_forms_contribution`.
-    ///
-    /// For `MultilinearExtension` forms this runs in O(num_forms × log N).
-    /// For `Covector` forms the default `mle_evaluate` is O(N).
-    pub fn verify(&self, linear_forms: &[&dyn LinearForm<F>]) -> VerificationResult<()>
-    where
-        F: Default,
-    {
-        assert_eq!(
-            linear_forms.len(),
-            self.rlc_coefficients.len(),
-            "linear_forms.len() must match rlc_coefficients.len()"
-        );
-        let form_mle_sum: F = linear_forms
-            .iter()
-            .zip(&self.rlc_coefficients)
-            .map(|(form, &g)| g * evaluate_padded(*form, &self.evaluation_point))
-            .sum();
-        verify!(self.initial_claim_scale * form_mle_sum == self.linear_forms_contribution);
-        Ok(())
-    }
-}
-
 impl<M: Embedding + Default> ProtocolConfig<M> {
     /// Verify the supplied linear evaluations against the received commitment.
     ///
     /// Absorbs `linear_forms` and `evaluations` as a public message before the
     /// RLC challenge. The caller passes the same values to `prove`.
+    ///
+    /// The caller owns the transcript and calls [`VerifierState::check_eof`]
+    /// after its last message.
     #[cfg_attr(feature = "tracing", instrument(skip_all, name = "whir::verify"))]
     pub fn verify<H>(
         &self,
@@ -92,7 +61,7 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         commitment: Commitment<M::Target>,
         linear_forms: &[&dyn LinearForm<M::Target>],
         evaluations: &[M::Target],
-    ) -> VerificationResult<FinalClaim<M::Target>>
+    ) -> VerificationResult<()>
     where
         M::Target: Codec,
         M::Source: ProverMessage,
@@ -100,9 +69,15 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         H: DuplexSpongeInterface<U = u8>,
     {
         let reduced = reduce_verifier(self, vs, commitment, linear_forms, evaluations, None)?;
-        self.verify_final_opening(vs, reduced)
+        self.verify_final_opening(vs, reduced)?;
+        Ok(())
     }
 
+    /// Checks the final opening, then
+    /// `initial_claim_scale × Σ_j rlc_coefficients[j] × form_j.mle_evaluate(evaluation_point) == linear_forms_contribution`.
+    ///
+    /// For `MultilinearExtension` forms the last check runs in O(num_forms × log N).
+    /// For `Covector` forms the default `mle_evaluate` is O(N).
     pub(super) fn verify_final_opening<H>(
         &self,
         vs: &mut VerifierState<H>,
@@ -126,7 +101,15 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
             assert!(state.masks.is_none());
             basecase.verify(vs, &state.irs, state.sum)?
         };
-        Ok(state.kernel.finish(&opening, self.params().size))
+        let forms = state.kernel.forms;
+        let claim = state.kernel.finish(&opening, self.params().size);
+        let form_mle_sum: M::Target = forms
+            .iter()
+            .zip(&claim.rlc_coefficients)
+            .map(|(form, &g)| g * evaluate_padded(*form, &claim.evaluation_point))
+            .sum();
+        verify!(claim.initial_claim_scale * form_mle_sum == claim.linear_forms_contribution);
+        Ok(claim)
     }
 
     /// Check both encoding relations and all three deferred Phase 0 equations.
@@ -309,7 +292,6 @@ mod tests {
                     reduce_verifier(&config, &mut vs, commitment, &forms, &values, None)?;
                 mutate(&mut state);
                 let claim = config.verify_final_opening(&mut vs, state)?;
-                claim.verify(&forms)?;
                 assert_eq!(claim.evaluation_point, prover_claim.evaluation_point);
                 assert_eq!(claim.evaluation_point.len(), size.trailing_zeros() as usize);
                 assert_eq!(claim.rlc_coefficients, prover_claim.rlc_coefficients);

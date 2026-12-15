@@ -109,9 +109,8 @@ let proof = ps.proof();
 // Verifier
 let mut vs = VerifierState::new_std(&ds, &proof);
 let commitment = config.receive_commitment(&mut vs).unwrap();
-let final_claim = config.verify(&mut vs, commitment, &forms, &[value]).unwrap();
-// The verifier defers evaluating the linear forms; check them last.
-final_claim.verify(&forms).unwrap();
+config.verify(&mut vs, commitment, &forms, &[value]).unwrap();
+vs.check_eof().unwrap();
 ```
 
 Set `mode: Mode::ZeroKnowledge` for the zero-knowledge mode.

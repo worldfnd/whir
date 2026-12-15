@@ -19,7 +19,7 @@ use crate::{
 
 /// Keep the input forms and geometric query terms implicit on the verifier.
 pub(super) struct Kernel<'a, F: Field> {
-    forms: &'a [&'a dyn LinearForm<F>],
+    pub(super) forms: &'a [&'a dyn LinearForm<F>],
     pub(super) claim_weights: Vec<F>,
     pub(super) challenges: Vec<F>,
     pub(super) initial_scale: F,

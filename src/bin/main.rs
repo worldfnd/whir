@@ -279,10 +279,10 @@ where
         let mut verifier_state = VerifierState::new_std(&ds, &proof);
 
         let commitment = params.receive_commitment(&mut verifier_state).unwrap();
-        let final_claim = params
+        params
             .verify(&mut verifier_state, commitment, &linear_forms, &evaluations)
             .unwrap();
-        final_claim.verify(&linear_forms).unwrap();
+        verifier_state.check_eof().unwrap();
     }
     println!(
         "Verifier time: {:.1?}",
