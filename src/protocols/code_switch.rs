@@ -291,12 +291,13 @@ impl<'a, M: Embedding> Config<'a, M> {
         // Step 1: g := Enc_{C'}(f, r') — Construction 9.7 Step 1, p.55
         let target_witness = self.target.commit(prover_state, &[&message]);
 
-        // Grind Lemma 9.9 OOD gap before α is sampled.
-        self.pow.prove(prover_state);
-
         // Step 2-3: OOD challenge + answers — Construction 9.7 Steps 2-3, p.55
         let ood_points: Vec<M::Target> = prover_state.verifier_message_vec(self.out_domain_samples);
         let ood_answers = self.maybe_send_ood_answers(prover_state, &message, mask, &ood_points);
+
+        // Grind the in-domain query and batching gap after OOD answers are fixed,
+        // before query indices and batching challenges are drawn.
+        self.pow.prove(prover_state);
 
         // Step 4: in-domain queries — Construction 9.7 Step 4, p.55
         assert_eq!(
@@ -479,12 +480,13 @@ impl<'a, M: Embedding> Config<'a, M> {
         let collapse_weights = eq_weights(folding_randomness);
 
         let target_commitment = self.target.receive_commitment(verifier_state)?;
-        self.pow.verify(verifier_state)?;
 
         let ood_eval_points: Vec<M::Target> =
             verifier_state.verifier_message_vec(self.out_domain_samples);
         let ood_answers: Vec<M::Target> =
             verifier_state.prover_messages_vec(self.out_domain_samples)?;
+
+        self.pow.verify(verifier_state)?;
 
         let source_evaluations = committed_source.verify(verifier_state, commitments)?;
         let collapsed_values: Vec<M::Target> = source_evaluations

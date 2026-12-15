@@ -97,7 +97,20 @@ pub(super) fn zk_query_error_bits<M: Embedding>(
     ))
 }
 
-/// Per-step sumcheck and optional code-switch bounds. Final zero-knowledge sumcheck uses 2/Q.
+/// Standard OOD list-separation bound (no PoW credit): `L*(L-1)/2 * ((m-1)/Q)^t`.
+/// Returns `f64::INFINITY` when `L == 1` (`Unique`) or `m <= 1`.
+pub(super) fn standard_ood_bits<M: Embedding>(
+    source: &Irs<M>,
+    target: &Target<M>,
+    t: usize,
+) -> f64 {
+    let field = M::Target::field_size_bits();
+    let list = target.list_size();
+    t as f64 * (field - (source.message_length().saturating_sub(1) as f64).log2())
+        - (list * (list - 1.0) / 2.0).log2()
+}
+
+/// Per-step sumcheck and optional post-OOD code-switch bounds. Final zero-knowledge sumcheck uses 2/Q.
 pub(super) fn round_bits<M: Embedding>(
     source: &Irs<M>,
     target: Option<&Target<M>>,
@@ -124,15 +137,13 @@ pub(super) fn round_bits<M: Embedding>(
         queries.min(aggregation)
     } else {
         let list = target.list_size();
-        let ood = t as f64 * (field - (source.message_length().saturating_sub(1) as f64).log2())
-            - (list * (list - 1.0) / 2.0).log2();
         let count = source
             .in_domain_samples()
             .checked_mul(source.interleaving_depth())
             .and_then(|n| n.checked_add(t))
             .ok_or(DeriveError("query count overflow"))?;
         let combination = field - (count as f64).log2() - list.log2();
-        Bits::new(ood.min(source.rbr_queries()).min(combination).max(0.0))
+        Bits::new(source.rbr_queries().min(combination).max(0.0))
     };
     Ok((sumcheck, Some(switch)))
 }
