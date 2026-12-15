@@ -288,6 +288,8 @@ impl<'a, F: Field> Config<'a, F> {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
     use ark_std::rand::{rngs::StdRng, SeedableRng};
     use proptest::{bool, prelude::Strategy, prop_assert, proptest};
     #[cfg(feature = "tracing")]
@@ -418,7 +420,11 @@ mod tests {
 
             let mut verifier_state = VerifierState::new_std(&ds, &proof);
             let commitment = commit.receive_commitment(&mut verifier_state).unwrap();
-            prop_assert!(verifier.verify(&mut verifier_state, &commitment, sum).is_err());
+            // `verifier_panics` turns the rejection into a panic.
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                verifier.verify(&mut verifier_state, &commitment, sum)
+            }));
+            prop_assert!(!matches!(result, Ok(Ok(_))));
         });
     }
 
