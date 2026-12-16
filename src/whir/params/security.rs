@@ -18,10 +18,6 @@ use crate::{
 };
 type Target<M> = Irs<Identity<<M as Embedding>::Target>>;
 
-pub(super) const fn usize_to_f64(n: usize) -> f64 {
-    n as f64
-}
-
 fn bits(error: f64) -> Bits {
     Bits::new((-error).max(0.0))
 }

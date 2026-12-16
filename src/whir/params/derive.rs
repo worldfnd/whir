@@ -1,6 +1,6 @@
 //! Construction and execution use the same bounds and mask dimensions.
 use ark_ff::Field;
-use security::{grind_to_at, round_bits, standard_ood_bits, usize_to_f64};
+use security::{grind_to_at, round_bits, standard_ood_bits};
 use thiserror::Error;
 
 use super::{
@@ -9,10 +9,7 @@ use super::{
     WitnessMaskConfig,
 };
 use crate::{
-    algebra::{
-        embedding::{Embedding, Identity},
-        fields::FieldWithSize,
-    },
+    algebra::embedding::{Embedding, Identity},
     bits::Bits,
     decoding::rate,
     protocols::{
@@ -105,13 +102,7 @@ pub(super) fn round<'a, M: Embedding>(
     let ood = if zk {
         1
     } else {
-        let t = solve_t_ood(spec, source, target)?;
-        // OOD challenges are drawn before the post-OOD PoW, so they get no grinding credit.
-        require(
-            standard_ood_bits(source, target, t) >= f64::from(spec.bits),
-            "out-of-domain samples",
-        )?;
-        t
+        solve_t_ood(spec, source, target)?
     };
     let (sumcheck, switch) = round_bits(source, Some(target), ood, spec.mode)?;
     let mode = if zk {
@@ -256,14 +247,8 @@ pub(super) fn solve_t_ood<M: Embedding>(
     source: &IrsConfig<M>,
     target: &IrsConfig<Identity<M::Target>>,
 ) -> Result<usize> {
-    if matches!(spec.regime, DecodingRegime::Unique) {
-        return Ok(1);
-    }
-    let security_target = f64::from(spec.bits);
-    let per_sample = M::Target::field_size_bits() - usize_to_f64(source.message_length()).log2();
-    let list_bits = target.list_size().log2();
     (1..=32)
-        .find(|&t| usize_to_f64(t) * per_sample - 2.0 * list_bits + 1.0 >= security_target)
+        .find(|&t| standard_ood_bits(source, target, t) >= f64::from(spec.bits))
         .ok_or(DeriveError("OOD sample bound exceeds 32"))
 }
 
