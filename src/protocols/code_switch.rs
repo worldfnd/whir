@@ -295,8 +295,9 @@ impl<'a, M: Embedding> Config<'a, M> {
         let ood_points: Vec<M::Target> = prover_state.verifier_message_vec(self.out_domain_samples);
         let ood_answers = self.maybe_send_ood_answers(prover_state, &message, mask, &ood_points);
 
-        // Grind the in-domain query and batching gap after OOD answers are fixed,
-        // before query indices and batching challenges are drawn.
+        // Grind the in-domain query and batching gap between Steps 3 and 4
+        // (Construction 9.7, p.55), after OOD answers are fixed and before
+        // query indices and batching challenges are drawn.
         self.pow.prove(prover_state);
 
         // Step 4: in-domain queries — Construction 9.7 Step 4, p.55
