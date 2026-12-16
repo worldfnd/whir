@@ -7,7 +7,7 @@ pub mod codecs;
 mod mock_sponge;
 mod rng;
 
-#[cfg(debug_assertions)]
+#[cfg(feature = "verifier_panics")]
 use std::any::type_name;
 use std::fmt::Debug;
 
@@ -59,7 +59,7 @@ pub struct Proof {
     pub narg_string: Vec<u8>,
     pub hints: Vec<u8>,
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "verifier_panics")]
     pub pattern: Vec<Interaction>,
 }
 
@@ -75,7 +75,7 @@ where
     inner: spongefish::ProverState<H, R>,
     hints: Vec<u8>,
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "verifier_panics")]
     pattern: Vec<Interaction>,
 }
 
@@ -86,7 +86,7 @@ where
     inner: spongefish::VerifierState<'a, H>,
     hints: NargReader<'a>,
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "verifier_panics")]
     pattern: &'a [Interaction],
 }
 
@@ -189,7 +189,7 @@ where
             inner,
             hints: Vec::new(),
 
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "verifier_panics")]
             pattern: Vec::new(),
         }
     }
@@ -204,7 +204,7 @@ where
     where
         T: Encoding + ?Sized,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.push(Interaction::ProverMessage(type_name::<T>().to_owned()));
         let encoded = message.encode();
         self.inner.prover_message_with(
@@ -230,7 +230,7 @@ where
     where
         T: Encoding + ?Sized,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.push(Interaction::PublicMessage(type_name::<T>().to_owned()));
         message.encode_into(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
     }
@@ -240,7 +240,7 @@ where
     where
         T: Encoding,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.push(Interaction::Hint(type_name::<T>().to_owned()));
         self.hints.extend_from_slice(hint.encode().as_ref());
     }
@@ -260,12 +260,12 @@ where
             narg_string: self.inner.into_narg_string(),
             hints: self.hints,
 
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "verifier_panics")]
             pattern: self.pattern,
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "verifier_panics")]
     fn push(&mut self, interaction: Interaction) {
         self.pattern.push(interaction);
     }
@@ -281,7 +281,7 @@ where
     where
         T: FromUniform,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.push(Interaction::VerifierMessage(type_name::<T>().to_owned()));
         self.inner
             .verifier_message_as(T::UNIFORM_LEN, T::from_uniform)
@@ -331,7 +331,7 @@ where
         Self {
             inner,
             hints: NargReader::new(proof.hints.as_slice()),
-            #[cfg(debug_assertions)]
+            #[cfg(feature = "verifier_panics")]
             pattern: proof.pattern.as_slice(),
         }
     }
@@ -340,9 +340,9 @@ where
         &mut self.inner
     }
 
-    #[cfg_attr(debug_assertions, track_caller)]
+    #[cfg_attr(feature = "verifier_panics", track_caller)]
     pub fn check_eof(self) -> VerificationResult<()> {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         assert_eq!(self.pattern, []);
         verify!(self.inner.check_eof().is_ok());
         verify!(self.hints.is_empty());
@@ -354,7 +354,7 @@ where
     where
         T: ProverMessage,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.pop_pattern(&Interaction::ProverMessage(type_name::<T>().to_owned()));
         self.inner
             .prover_message_with(|reader| reader.read_with(T::from_narg), T::encode)
@@ -374,7 +374,7 @@ where
     where
         T: Encoding + ?Sized,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.pop_pattern(&Interaction::PublicMessage(type_name::<T>().to_owned()));
         message.encode_into(&mut |bytes| self.inner.public_message_as(bytes, |b| b));
     }
@@ -384,7 +384,7 @@ where
     where
         T: FromNarg,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.pop_pattern(&Interaction::Hint(type_name::<T>().to_owned()));
         self.hints.read_with(T::from_narg)
     }
@@ -397,7 +397,7 @@ where
         (0..len).map(|_| self.prover_hint()).collect()
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "verifier_panics")]
     #[track_caller]
     fn pop_pattern(&mut self, interaction: &Interaction) {
         assert_ne!(self.pattern, []);
@@ -419,7 +419,7 @@ where
     where
         T: FromUniform,
     {
-        #[cfg(debug_assertions)]
+        #[cfg(feature = "verifier_panics")]
         self.pop_pattern(&Interaction::VerifierMessage(type_name::<T>().to_owned()));
         self.inner
             .verifier_message_as(T::UNIFORM_LEN, T::from_uniform)
@@ -499,5 +499,26 @@ mod tests {
         let mut trailing_hint = proof;
         trailing_hint.hints.push(0);
         assert!(rejects(&ds, &trailing_hint));
+    }
+
+    #[test]
+    fn diverged_hint_count_returns_error_without_verifier_panics() {
+        let ds = DomainSeparator::protocol(&"transcript-test").instance(&Empty);
+        let (proof, _) = prove(&ds, Field64::from(5));
+
+        let run = || -> VerificationResult<()> {
+            let mut vs = VerifierState::new_std(&ds, &proof);
+            let _: Field64 = vs.prover_message()?;
+            let _ = vs.prover_hint::<U64>()?;
+            // Reading an extra hint diverges from the prover's interaction sequence.
+            let _ = vs.prover_hint::<U64>()?;
+            Ok(())
+        };
+
+        let result = catch_unwind(run);
+        #[cfg(feature = "verifier_panics")]
+        assert!(result.is_err());
+        #[cfg(not(feature = "verifier_panics"))]
+        assert!(matches!(result, Ok(Err(_))));
     }
 }
