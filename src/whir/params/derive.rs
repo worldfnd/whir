@@ -1,6 +1,6 @@
 //! Construction and execution use the same bounds and mask dimensions.
 use ark_ff::Field;
-use security::{grind_to_at, round_bits, usize_to_f64};
+use security::{grind_to_at, round_bits, standard_ood_bits};
 use thiserror::Error;
 
 use super::{
@@ -9,10 +9,7 @@ use super::{
     WitnessMaskConfig,
 };
 use crate::{
-    algebra::{
-        embedding::{Embedding, Identity},
-        fields::FieldWithSize,
-    },
+    algebra::embedding::{Embedding, Identity},
     bits::Bits,
     decoding::rate,
     protocols::{
@@ -243,21 +240,16 @@ fn mask_fits<M: Embedding + Default>(
     }
 }
 
-/// Standard WHIR can repeat DEEP samples to reach its analytic target.
+/// Standard WHIR repeats OOD samples to reach the full `spec.bits` target
+/// analytically (with no PoW credit, since `code_switch` grinds after OOD answers).
 pub(super) fn solve_t_ood<M: Embedding>(
     spec: &Params,
     source: &IrsConfig<M>,
     target: &IrsConfig<Identity<M::Target>>,
 ) -> Result<usize> {
-    if matches!(spec.regime, DecodingRegime::Unique) {
-        return Ok(1);
-    }
-    let security_target = f64::from(spec.bits.saturating_sub(spec.pow));
-    let per_sample = M::Target::field_size_bits() - usize_to_f64(source.message_length()).log2();
-    let list_bits = target.list_size().log2();
     (1..=32)
-        .find(|&t| usize_to_f64(t) * per_sample - 2.0 * list_bits + 1.0 >= security_target)
-        .ok_or(DeriveError("DEEP sample bound exceeds 32"))
+        .find(|&t| standard_ood_bits(source, target, t) >= f64::from(spec.bits))
+        .ok_or(DeriveError("OOD sample bound exceeds 32"))
 }
 
 /// Encode the supplied vector without appending randomness.

@@ -5,12 +5,15 @@ use super::{security::*, *};
 use crate::{
     algebra::{
         embedding::{Basefield, Embedding, Identity},
-        fields::{Field64, Field64_2},
+        fields::{Field64, Field64_2, Field64_3},
     },
     bits::Bits,
     decoding::decoding_bounds,
     hash::BLAKE3,
-    protocols::irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
+    protocols::{
+        irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
+        proof_of_work::Config as PowConfig,
+    },
     test_utils::assert_close,
 };
 
@@ -170,6 +173,10 @@ fn standard_round_equations_and_layout() {
                 Mode::Standard,
             )
             .unwrap();
+            assert_eq!(
+                switch.out_domain_samples(),
+                if regime == Unique { 1 } else { 2 }
+            );
             assert_close(f64::from(bound), sumcheck + folds as f64 - 2.0);
             assert_close(f64::from(actual.unwrap()), queries);
             assert!(f64::from(bound + first.sumcheck.round_pow().difficulty()) >= 80.0 - 1e-9);
@@ -224,5 +231,62 @@ fn grinding_respects_fractional_targets_and_mode() {
         ),
     ] {
         assert!(grind_to_at(&spec, Bits::new(bound), "test").is_err());
+    }
+}
+
+#[test]
+fn standard_ood_requires_full_bits_without_pow() {
+    // Field64_2 at 100 bits, Johnson, pow=20: t=1 gives ~98.4 bits (< 100), so OOD
+    // must select t=2 to clear 100 bits analytically with no grinding credit.
+    let f2 = ProtocolConfig::<Identity<Field64_2>>::derive(Params {
+        mode: Mode::Standard,
+        regime: Johnson,
+        bits: 100,
+        pow: 20,
+        hash: BLAKE3,
+        size: 1 << 20,
+        rate: 1,
+        folds: [4, 4],
+        schedule: RateSchedule::Capped(6),
+    })
+    .unwrap();
+    let first = f2.first_round().unwrap();
+    assert_eq!(first.code_switch.out_domain_samples(), 2);
+    assert!(standard_ood_bits(first.code_switch.source(), first.code_switch.target(), 1) < 100.0);
+
+    // Field64_3 at 128 bits, Johnson, pow=20: t=1 already clears 128 bits analytically.
+    let f3 = ProtocolConfig::<Identity<Field64_3>>::derive(Params {
+        mode: Mode::Standard,
+        regime: Johnson,
+        bits: 128,
+        pow: 20,
+        hash: BLAKE3,
+        size: 1 << 20,
+        rate: 1,
+        folds: [4, 4],
+        schedule: RateSchedule::Stepping,
+    })
+    .unwrap();
+    for round in f3.first_round().into_iter().chain(f3.tail_rounds()) {
+        assert_eq!(round.code_switch.out_domain_samples(), 1);
+    }
+
+    // Zero-knowledge mode stays unchanged: t=1 and no code-switch PoW.
+    let zk = ProtocolConfig::<Identity<Field64_3>>::derive(Params {
+        mode: Mode::ZeroKnowledge,
+        regime: Johnson,
+        bits: 128,
+        pow: 20,
+        hash: BLAKE3,
+        size: 1 << 12,
+        rate: 2,
+        folds: [2, 2],
+        schedule: RateSchedule::Stepping,
+    })
+    .unwrap();
+    for round in zk.first_round().into_iter().chain(zk.tail_rounds()) {
+        let cs = &round.code_switch;
+        assert_eq!(cs.out_domain_samples(), 1);
+        assert_eq!(cs.pow(), PowConfig::none());
     }
 }
