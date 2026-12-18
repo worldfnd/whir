@@ -108,7 +108,7 @@ pub(super) fn checked_code<F: Field>(
     degree: usize,
     final_commit: &IrsConfig<Identity<F>>,
 ) -> Result<IrsConfig<Identity<F>>> {
-    let queries = num_in_domain_queries(spec.regime, f64::from(spec.bits) + 1.0, 0.0625).get();
+    let queries = num_in_domain_queries(spec.regime, f64::from(spec.bits) + 1.0, 0.0625)?.get();
     let vector_size = payload
         .checked_add(queries)
         .and_then(|n| n.checked_add(1))

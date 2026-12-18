@@ -15,7 +15,7 @@ use crate::{
     protocols::{
         basecase::Config as BasecaseConfig,
         code_switch::Config as CodeSwitchConfig,
-        irs_commit::{Config as IrsConfig, IrsParams},
+        irs_commit::{Config as IrsConfig, IrsParams, IrsParamsError},
         sumcheck::{Config as SumcheckConfig, SumcheckMaskLen, SumcheckMode},
     },
     type_info::Typed,
@@ -24,6 +24,19 @@ use crate::{
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error("{0}")]
 pub struct DeriveError(pub &'static str);
+
+impl From<IrsParamsError> for DeriveError {
+    fn from(error: IrsParamsError) -> Self {
+        Self(match error {
+            IrsParamsError::InvalidDimensions => "invalid code dimensions",
+            IrsParamsError::InvalidRate { .. } => "invalid rate",
+            IrsParamsError::InvalidSecurityTarget { .. } => "invalid security target",
+            IrsParamsError::UnsupportedField => "no NTT engine for the field",
+            IrsParamsError::CodewordTooLong { .. } => "codeword exceeds NTT order",
+            IrsParamsError::RateTooHigh { .. } => "rate too high for query soundness",
+        })
+    }
+}
 
 impl<M: Embedding + Default> ProtocolConfig<M> {
     pub fn derive(spec: Params) -> Result<Self> {
@@ -286,5 +299,5 @@ pub(super) fn solve_with_num_vectors<M: Embedding + Default>(
         interleaving_depth: depth,
         rate,
     })
-    .map_err(|_| DeriveError("codeword exceeds NTT order"))
+    .map_err(DeriveError::from)
 }

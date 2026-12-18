@@ -111,11 +111,29 @@ pub struct IrsParams {
     pub rate: f64,
 }
 
-/// The computed codeword length exceeds the NTT engine's supported order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("codeword length {length} exceeds the NTT engine's supported order")]
-pub struct CodewordLengthError {
-    pub length: usize,
+/// Why [`Config::try_new`] rejected its [`IrsParams`].
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+pub enum IrsParamsError {
+    /// `interleaving_depth` is zero or does not divide `vector_size`, or the
+    /// committed matrix size overflows `usize`.
+    #[error("invalid IRS dimensions")]
+    InvalidDimensions,
+    /// The requested rate is not in `(0, 1]`.
+    #[error("rate {rate} is not in (0, 1]")]
+    InvalidRate { rate: f64 },
+    /// The security target is negative or not finite.
+    #[error("security target {target} is not a finite non-negative number")]
+    InvalidSecurityTarget { target: f64 },
+    /// No NTT engine is registered for the field.
+    #[error("no NTT engine for the field")]
+    UnsupportedField,
+    /// The computed codeword length exceeds the NTT engine's supported order.
+    #[error("codeword length {length} exceeds the NTT engine's supported order")]
+    CodewordTooLong { length: usize },
+    /// The effective rate leaves no decoding distance (`1 − δ ≥ 1`), so no
+    /// number of queries gives soundness.
+    #[error("rate {rate} is too high for query soundness")]
+    RateTooHigh { rate: f64 },
 }
 
 impl<M: Embedding> Config<M> {
@@ -124,7 +142,7 @@ impl<M: Embedding> Config<M> {
     ///
     /// # Panics
     ///
-    /// If the codeword length exceeds the NTT engine's supported order.
+    /// If [`Config::try_new`] returns an error.
     pub fn new(params: IrsParams) -> Self
     where
         M: Default,
@@ -134,9 +152,9 @@ impl<M: Embedding> Config<M> {
 
     /// # Errors
     ///
-    /// [`CodewordLengthError`] when `message_length / rate` exceeds the
-    /// NTT engine's supported order.
-    pub fn try_new(params: IrsParams) -> Result<Self, CodewordLengthError>
+    /// [`IrsParamsError`] when the parameters do not describe a sound,
+    /// representable code.
+    pub fn try_new(params: IrsParams) -> Result<Self, IrsParamsError>
     where
         M: Default,
     {
@@ -149,19 +167,34 @@ impl<M: Embedding> Config<M> {
             interleaving_depth,
             rate,
         } = params;
-        assert!(vector_size.is_multiple_of(interleaving_depth));
-        assert!(rate > 0. && rate <= 1.);
+        if interleaving_depth == 0 || !vector_size.is_multiple_of(interleaving_depth) {
+            return Err(IrsParamsError::InvalidDimensions);
+        }
+        if !(rate > 0.0 && rate <= 1.0) {
+            return Err(IrsParamsError::InvalidRate { rate });
+        }
         let message_length = vector_size / interleaving_depth;
         // `interleaved_encode` requires `codeword_length` to divide the NTT
         // root order, so round the codeword up to the next supported order.
         #[allow(clippy::cast_sign_loss)]
         let codeword_length = {
             let target = (message_length as f64 / rate).ceil() as usize;
-            ntt::next_order::<M::Source>(target).ok_or(CodewordLengthError { length: target })?
+            ntt::NTT
+                .get::<M::Source>()
+                .ok_or(IrsParamsError::UnsupportedField)?
+                .next_order(target)
+                .ok_or(IrsParamsError::CodewordTooLong { length: target })?
         };
+        let num_cols = interleaving_depth
+            .checked_mul(num_vectors)
+            .ok_or(IrsParamsError::InvalidDimensions)?;
+        num_cols
+            .checked_mul(codeword_length)
+            .ok_or(IrsParamsError::InvalidDimensions)?;
         let rate = message_length as f64 / codeword_length as f64;
 
-        let in_domain_samples = num_in_domain_queries(decoding_regime, security_target, rate).get();
+        let in_domain_samples =
+            num_in_domain_queries(decoding_regime, security_target, rate)?.get();
 
         Ok(Self {
             embedding: Typed::<M>::default(),
@@ -169,11 +202,7 @@ impl<M: Embedding> Config<M> {
             vector_size,
             codeword_length,
             interleaving_depth,
-            matrix_commit: matrix_commit::Config::with_hash(
-                hash_id,
-                codeword_length,
-                interleaving_depth * num_vectors,
-            ),
+            matrix_commit: matrix_commit::Config::with_hash(hash_id, codeword_length, num_cols),
             regime: decoding_regime,
             in_domain_samples,
             deduplicate_in_domain: false,
@@ -537,27 +566,38 @@ impl<M: Embedding> fmt::Display for Config<M> {
 ///
 /// Always ≥ 1 — the type carries that invariant so callers don't need to
 /// re-prove it locally.
+///
+/// # Errors
+///
+/// [`IrsParamsError::InvalidSecurityTarget`] for a negative or non-finite
+/// target, and [`IrsParamsError::RateTooHigh`] when the rate leaves no
+/// decoding distance.
 // TODO: A method with cleaner abstraction.
 #[allow(clippy::cast_sign_loss)]
 pub(crate) fn num_in_domain_queries(
     decoding_regime: DecodingRegime,
     security_target: f64,
     rate: f64,
-) -> NonZeroUsize {
+) -> Result<NonZeroUsize, IrsParamsError> {
+    // A NaN or infinite target would saturate `q` below instead of failing.
+    if !(security_target.is_finite() && security_target >= 0.0) {
+        return Err(IrsParamsError::InvalidSecurityTarget {
+            target: security_target,
+        });
+    }
     // Query error is (1 - δ)^q in bits = -q · log2(1 - δ).
     let log_one_minus_delta = decoding_distance(decoding_regime, rate);
-    // Query soundness requires a positive decoding distance (1 − δ < 1). At
-    // rate == 1 (and beyond the decoding radius generally) `1 − δ ≥ 1`, so
-    // `log_one_minus_delta ≥ 0` and the division below is by a non-positive
-    // number: `ceil() as usize` then saturates to 0 and the `NonZeroUsize` clamp
-    // silently yields q = 1 — a single query with almost no soundness. The layout
-    // guard rejects rate == 1 up front; this backstops any other caller.
-    assert!(
-        log_one_minus_delta < 0.0,
-        "rate too high for query soundness: 1 − δ ≥ 1 (log₂ = {log_one_minus_delta})",
-    );
+    // Query soundness requires a positive decoding distance (1 − δ < 1). Near
+    // rate 1 (Johnson and Capacity add 5% slack, so already below rate 1)
+    // `1 − δ ≥ 1`, so `log_one_minus_delta ≥ 0` and the division below is by a
+    // non-positive number: `ceil() as usize` then saturates to 0 and the
+    // `NonZeroUsize` clamp silently yields q = 1 — a single query with almost
+    // no soundness. Reject instead.
+    if log_one_minus_delta.is_nan() || log_one_minus_delta >= 0.0 {
+        return Err(IrsParamsError::RateTooHigh { rate });
+    }
     let q = (security_target / -log_one_minus_delta).ceil() as usize;
-    NonZeroUsize::new(q).unwrap_or(NonZeroUsize::MIN)
+    Ok(NonZeroUsize::new(q).unwrap_or(NonZeroUsize::MIN))
 }
 
 #[cfg(test)]
@@ -588,13 +628,19 @@ pub(crate) mod tests {
             (DecodingRegime::Capacity, 1, 42),
         ] {
             for rate in [f64::from_bits(1), f64::MIN_POSITIVE] {
-                assert_eq!(num_in_domain_queries(regime, 80.0, rate).get(), tiny_count);
+                assert_eq!(
+                    num_in_domain_queries(regime, 80.0, rate).unwrap().get(),
+                    tiny_count
+                );
             }
             assert_eq!(
-                num_in_domain_queries(regime, 80.0, 0.25).get(),
+                num_in_domain_queries(regime, 80.0, 0.25).unwrap().get(),
                 quarter_count
             );
-            assert!(std::panic::catch_unwind(|| num_in_domain_queries(regime, 80.0, 1.0)).is_err());
+            assert_eq!(
+                num_in_domain_queries(regime, 80.0, 1.0),
+                Err(IrsParamsError::RateTooHigh { rate: 1.0 })
+            );
         }
     }
 
