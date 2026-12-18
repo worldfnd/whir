@@ -29,7 +29,10 @@ unsafe impl<T: Sync> Sync for MatrixMut<'_, T> {}
 impl<'a, T> MatrixMut<'a, T> {
     /// creates a MatrixMut from `slice`, where slice is the concatenations of `rows` rows, each consisting of `cols` many entries.
     pub fn from_mut_slice(slice: &'a mut [T], rows: usize, cols: usize) -> Self {
-        assert_eq!(slice.len(), rows * cols);
+        assert_eq!(
+            slice.len(),
+            rows.checked_mul(cols).expect("Matrix dimensions overflow.")
+        );
         // Safety: The input slice is valid for the lifetime `'a` and has
         // `rows` contiguous rows of length `cols`.
         Self {

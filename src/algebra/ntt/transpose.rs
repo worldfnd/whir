@@ -20,14 +20,15 @@ pub fn transpose_permute(index: usize, rows: usize, cols: usize) -> usize {
 /// This function processes a batch of matrices if the slice length is a multiple of `rows * cols`.
 /// Assumes that both `rows` and `cols` are powers of two.
 pub fn transpose<F: Sized + Copy + Send>(matrix: &mut [F], rows: usize, cols: usize) {
-    assert!(matrix.len().is_multiple_of(rows * cols));
+    let size = rows.checked_mul(cols).expect("Matrix dimensions overflow.");
+    assert!(matrix.len().is_multiple_of(size));
     if !rows.is_power_of_two() || !cols.is_power_of_two() {
         // Fall back to non-recursive.
         if matrix.is_empty() {
             return;
         }
-        let mut buffer = vec![matrix[0]; rows * cols];
-        for matrix in matrix.chunks_exact_mut(rows * cols) {
+        let mut buffer = vec![matrix[0]; size];
+        for matrix in matrix.chunks_exact_mut(size) {
             transpose_copy(
                 MatrixMut::from_mut_slice(matrix, rows, cols),
                 MatrixMut::from_mut_slice(buffer.as_mut_slice(), cols, rows),
@@ -40,15 +41,15 @@ pub fn transpose<F: Sized + Copy + Send>(matrix: &mut [F], rows: usize, cols: us
     debug_assert!(rows.is_power_of_two());
     debug_assert!(cols.is_power_of_two());
     if rows == cols {
-        for matrix in matrix.chunks_exact_mut(rows * cols) {
+        for matrix in matrix.chunks_exact_mut(size) {
             let matrix = MatrixMut::from_mut_slice(matrix, rows, cols);
             transpose_square(matrix);
         }
     } else {
         // TODO: Special case for rows = 2 * cols and cols = 2 * rows.
         // TODO: Special case for very wide matrices (e.g. n x 16).
-        let mut scratch = Vec::with_capacity(rows * cols);
-        for matrix in matrix.chunks_exact_mut(rows * cols) {
+        let mut scratch = Vec::with_capacity(size);
+        for matrix in matrix.chunks_exact_mut(size) {
             scratch.clear();
             scratch.extend_from_slice(matrix);
             let src = MatrixMut::from_mut_slice(scratch.as_mut_slice(), rows, cols);
@@ -66,7 +67,7 @@ fn transpose_copy<F: Sized + Copy + Send>(src: MatrixMut<'_, F>, mut dst: Matrix
     let (rows, cols) = (src.rows(), src.cols());
 
     // Direct element-wise transposition for small matrices (avoids recursion overhead)
-    if rows * cols * 2 <= workload_size::<F>() {
+    if rows * cols <= workload_size::<F>() / 2 {
         unsafe {
             for i in 0..rows {
                 for j in 0..cols {
@@ -217,6 +218,15 @@ mod tests {
 
     type Pair = (usize, usize);
     type Triple = (usize, usize, usize);
+
+    /// Dimensions whose product wraps `usize` must be rejected, not accepted as
+    /// a small matrix (V12 F-28: out-of-bounds writes in `transpose_copy`).
+    #[test]
+    #[should_panic(expected = "Matrix dimensions overflow.")]
+    fn transpose_rejects_overflowing_dimensions() {
+        let rows = (1 << (usize::BITS - 1)) + 1;
+        transpose(&mut [0_u8; 2], rows, 2);
+    }
 
     /// Creates a `rows x columns` matrix stored as a flat vector.
     /// Each element `(i, j)` represents its row and column position.
