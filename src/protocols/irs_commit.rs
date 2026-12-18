@@ -262,7 +262,7 @@ impl<M: Embedding> Config<M> {
         self.deduplicate_in_domain
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, debug_assertions))]
     pub(crate) const fn set_in_domain_samples_for_test(&mut self, in_domain_samples: usize) {
         self.in_domain_samples = NonZeroUsize::new(in_domain_samples).unwrap();
     }
