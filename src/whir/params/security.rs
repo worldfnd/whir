@@ -161,17 +161,14 @@ pub(super) fn final_bits<F: Field>(
     ))
 }
 
-/// Zero-knowledge mode gets no grinding credit. Tighten rounded thresholds before checking the budget.
+/// Zero-knowledge mode gets no grinding credit.
 pub(super) fn grind_to_at(spec: &Params, analytic: Bits, label: &'static str) -> Result<Pow> {
     let target = Bits::new(f64::from(spec.bits));
     if spec.mode.is_zk() {
         require(analytic >= target, label)?;
         return Ok(Pow::none());
     }
-    let mut pow = Pow::grind_to(target, analytic, spec.hash).map_err(|_| DeriveError(label))?;
-    if analytic + pow.difficulty() < target {
-        pow.threshold = pow.threshold.saturating_sub(1);
-    }
+    let pow = Pow::grind_to(target, analytic, spec.hash).map_err(|_| DeriveError(label))?;
     require(pow.difficulty() <= Bits::new(f64::from(spec.pow)), label)?;
     Ok(pow)
 }

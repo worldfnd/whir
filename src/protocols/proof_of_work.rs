@@ -42,7 +42,8 @@ pub const MAX_DIFFICULTY: f64 = 60.0;
 pub fn threshold(difficulty: Bits) -> u64 {
     assert!((0.0..=MAX_DIFFICULTY).contains(&difficulty.into()));
 
-    let threshold = (64.0 - f64::from(difficulty)).exp2().ceil();
+    // Floor so at most 2^(64 − difficulty) hashes pass.
+    let threshold = (64.0 - f64::from(difficulty)).exp2().floor();
     #[allow(clippy::cast_sign_loss)]
     if threshold >= u64::MAX as f64 {
         u64::MAX
@@ -279,6 +280,19 @@ mod tests {
             let max = threshold(Bits::new(bits.floor()));
             assert!((min..=max).contains(&t));
         });
+    }
+
+    #[test]
+    fn threshold_rounds_down() {
+        // 2^4.1 ≈ 17.15: 18 would accept more hashes than 59.9 bits allow.
+        assert_eq!(threshold(Bits::new(59.9)), 17);
+        let pow = Config::grind_to(Bits::new(60.0), Bits::new(0.1), BLAKE3).unwrap();
+        assert!(Bits::new(0.1) + pow.difficulty() >= Bits::new(60.0));
+        // 2^(64 − 15.939…) lies in (…224, …225). With …225, `analytic + difficulty`
+        // still rounds to 128.0 in f64, so a sum check cannot catch the overshoot.
+        let pow =
+            Config::grind_to(Bits::new(128.0), Bits::new(112.060_124_805_287_83), BLAKE3).unwrap();
+        assert_eq!(pow.threshold, 293_453_410_851_224);
     }
 
     #[test]
