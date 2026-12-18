@@ -13,8 +13,8 @@ use crate::{
     bits::Bits,
     decoding::rate,
     protocols::{
-        basecase::{BasecaseMode, Config as BasecaseConfig},
-        code_switch::{CodeSwitchMode, Config as CodeSwitchConfig},
+        basecase::Config as BasecaseConfig,
+        code_switch::Config as CodeSwitchConfig,
         irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
         sumcheck::{Config as SumcheckConfig, SumcheckMaskLen, SumcheckMode},
     },
@@ -125,7 +125,6 @@ pub(super) fn round<'a, M: Embedding>(
             source,
             target,
             ood,
-            CodeSwitchMode::Standard,
             grind_to_at(spec, switch.unwrap(), "code switch")?,
         ),
     })
@@ -147,12 +146,7 @@ pub(super) fn terminal<'a, F: Field>(
         SumcheckMode::Standard,
     );
     let pow = grind_to_at(spec, Bits::new(code.rbr_queries()), "final queries")?;
-    Ok(BasecaseConfig::new(
-        code,
-        sumcheck,
-        BasecaseMode::Standard,
-        pow,
-    ))
+    Ok(BasecaseConfig::new(code, sumcheck, pow))
 }
 
 fn round_layout<M: Embedding + Default>(spec: &Params) -> Result<Vec<RoundContext>> {

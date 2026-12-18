@@ -1,13 +1,13 @@
-//! Code-switching IOR: R_{C, C_zk, sl} → R_{C', C_zk, sl'}
+//! Code-switching IOR: R_{C, sl} → R_{C', sl'}
 //!
 //! Reduces a proximity claim about oracle f (source code C) to a proximity
-//! claim about oracle g (target code C'). Supports optional ZK via mask oracle.
+//! claim about oracle g (target code C').
 
-use std::{fmt, num::NonZeroUsize};
+use std::fmt;
 
 use ark_ff::{AdditiveGroup, Field};
 use ark_std::rand::{distributions::Standard, prelude::Distribution};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 #[cfg(feature = "tracing")]
 use tracing::instrument;
 
@@ -15,7 +15,7 @@ use crate::{
     algebra::{
         dot,
         embedding::{Embedding, Identity},
-        eq_weights, lift, mixed_dot, univariate_evaluate,
+        eq_weights, lift, mixed_dot,
     },
     buffer::{Buffer, BufferMath, BufferOps},
     protocols::{
@@ -30,21 +30,13 @@ use crate::{
     verify,
 };
 
-/// Standard / ZeroKnowledge selector for code-switch.
-#[derive(Clone, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
-pub enum CodeSwitchMode {
-    Standard,
-    ZeroKnowledge { message_mask_length: NonZeroUsize },
-}
-
-/// Code-switching IOR config with optional ZK.
+/// Code-switching IOR config.
 #[must_use]
 #[derive(Clone, PartialEq, Eq, Debug, Hash, Serialize)]
 #[serde(bound = "")]
 pub struct Config<'a, M: Embedding> {
     source: &'a IrsConfig<M>,
     target: &'a IrsConfig<Identity<M::Target>>,
-    mode: CodeSwitchMode,
     out_domain_samples: usize,
     pow: proof_of_work::Config,
 }
@@ -59,9 +51,9 @@ pub struct Witness<F: Field> {
     pub update: CovectorUpdateParams<F>,
 }
 
-/// Mutable claim state threaded through `prove`/`verify`: a covector (extended
-/// with `ℓ_zk` slack in ZK mode) paired with the running sum `μ` such that
-/// `μ = ⟨vector, covector⟩` after each protocol step.
+/// Mutable claim state threaded through `prove`/`verify`: a covector paired
+/// with the running sum `μ` such that `μ = ⟨vector, covector⟩` after each
+/// protocol step.
 pub struct Claim<'a, F: Field> {
     pub covector: &'a mut Buffer<F>,
     pub sum: &'a mut F,
@@ -95,7 +87,6 @@ impl<'a, M: Embedding> Config<'a, M> {
         source_config: &'a IrsConfig<M>,
         target_config: &'a IrsConfig<Identity<M::Target>>,
         out_domain_samples: usize,
-        mode: CodeSwitchMode,
         pow: proof_of_work::Config,
     ) -> Self {
         assert_eq!(
@@ -130,41 +121,15 @@ impl<'a, M: Embedding> Config<'a, M> {
             source_config.interleaving_depth().is_power_of_two(),
             "source.interleaving_depth must be a power of 2"
         );
-        if let CodeSwitchMode::ZeroKnowledge {
-            message_mask_length,
-        } = &mode
-        {
-            let l_zk = message_mask_length.get();
-            // Theorem 9.6: ℓ_zk ≥ r (mask oracle must cover source randomness).
-            assert!(
-                l_zk >= source_config.mask_length(),
-                "message_mask_length ({l_zk}) must be >= source randomness length ({})",
-                source_config.mask_length(),
-            );
-            assert!(
-                l_zk - source_config.mask_length() >= out_domain_samples,
-                "sampled randomness (s) length must cover all out-of-domain sample requests"
-            );
-            // t' = target in-domain queries + OOD queries (Construction 9.7 step 4).
-            // Definition 3.16: a t'-query ZK encoding requires r' ≥ t'; here
-            // r' = target.mask_length.
-            assert!(
-                target_config.mask_length()
-                    >= target_config.in_domain_samples() + out_domain_samples,
-                "target encoder violates t' ≤ r': queries must be covered by target mask"
-            );
-        } else {
-            assert_eq!(
-                source_config.mask_length(),
-                0,
-                "source with IRS randomness requires ZK mode",
-            );
-        }
+        assert_eq!(
+            source_config.mask_length(),
+            0,
+            "code-switch source must not carry IRS randomness",
+        );
 
         Self {
             source: source_config,
             target: target_config,
-            mode,
             out_domain_samples,
             pow,
         }
@@ -178,10 +143,6 @@ impl<'a, M: Embedding> Config<'a, M> {
         self.target
     }
 
-    pub const fn mode(&self) -> &CodeSwitchMode {
-        &self.mode
-    }
-
     pub const fn out_domain_samples(&self) -> usize {
         self.out_domain_samples
     }
@@ -190,24 +151,9 @@ impl<'a, M: Embedding> Config<'a, M> {
         self.pow
     }
 
-    /// Mask oracle length `ℓ_zk`. Returns 0 in Standard mode.
-    pub const fn message_mask_length(&self) -> usize {
-        match &self.mode {
-            CodeSwitchMode::Standard => 0,
-            CodeSwitchMode::ZeroKnowledge {
-                message_mask_length,
-            } => message_mask_length.get(),
-        }
-    }
-
-    /// `true` iff the protocol is configured for ZK.
-    pub const fn is_zk(&self) -> bool {
-        matches!(&self.mode, CodeSwitchMode::ZeroKnowledge { .. })
-    }
-
     /// Length of the covector for this code-switch.
     pub fn covector_length(&self) -> usize {
-        self.source.message_length() + self.message_mask_length()
+        self.source.message_length()
     }
 
     fn debug_assert_source_parameters(&self, committed_source: &IrsConfig<M>) {
@@ -252,10 +198,6 @@ impl<'a, M: Embedding> Config<'a, M> {
     ///
     /// `message` is `Fold(f, γ)`, the post-sumcheck polynomial of length
     /// `source.message_length()`.
-    ///
-    /// `mask` is `(r || s)` from the orchestrator's shared mask tree
-    /// (see Construction 9.7 Step 1, p.55). Length must equal
-    /// `self.message_mask_length()` — pass an empty slice in Standard mode.
     #[allow(clippy::too_many_arguments)]
     #[cfg_attr(feature = "tracing", instrument(skip_all))]
     pub(crate) fn prove<H, R>(
@@ -266,7 +208,6 @@ impl<'a, M: Embedding> Config<'a, M> {
         witnesses: Vec<IrsWitness<M::Source>>,
         claim: Claim<'_, M::Target>,
         folding_randomness: &[M::Target],
-        mask: &[M::Target],
     ) -> Witness<M::Target>
     where
         H: DuplexSpongeInterface<U = u8>,
@@ -279,7 +220,6 @@ impl<'a, M: Embedding> Config<'a, M> {
         let Claim { covector, sum } = claim;
         assert_eq!(message.len(), self.source.message_length());
         assert_eq!(covector.len(), self.covector_length());
-        assert_eq!(mask.len(), self.message_mask_length());
         assert_eq!(
             1 << folding_randomness.len(),
             self.source.interleaving_depth(),
@@ -293,7 +233,7 @@ impl<'a, M: Embedding> Config<'a, M> {
 
         // Step 2-3: OOD challenge + answers — Construction 9.7 Steps 2-3, p.55
         let ood_points: Vec<M::Target> = prover_state.verifier_message_vec(self.out_domain_samples);
-        let ood_answers = self.maybe_send_ood_answers(prover_state, &message, mask, &ood_points);
+        let ood_answers = Self::send_ood_answers(prover_state, &message, &ood_points);
 
         // Grind the in-domain query and batching gap between Steps 3 and 4
         // (Construction 9.7, p.55), after OOD answers are fixed and before
@@ -340,7 +280,7 @@ impl<'a, M: Embedding> Config<'a, M> {
 
         // Covector update — sl' from Completeness proof (p.55-56)
         let eval_points = lift(self.source.embedding(), &source_evaluations.points);
-        self.update_covector(
+        Self::update_covector(
             covector,
             &ood_rlc_coeffs,
             &ood_points,
@@ -361,14 +301,11 @@ impl<'a, M: Embedding> Config<'a, M> {
         }
     }
 
-    /// Send OOD answers `y_i = f(α_i) [+ α_i^ℓ · (r ‖ s)(α_i)]` and return them
-    /// so the caller can reuse them for the sum update. In Standard mode the
-    /// bracketed term is omitted.
-    fn maybe_send_ood_answers<H, R>(
-        &self,
+    /// Send OOD answers `y_i = f(α_i)` and return them so the caller can reuse
+    /// them for the sum update.
+    fn send_ood_answers<H, R>(
         prover_state: &mut ProverState<H, R>,
         message: &Buffer<M::Target>,
-        mask: &[M::Target],
         ood_points: &[M::Target],
     ) -> Vec<M::Target>
     where
@@ -376,18 +313,9 @@ impl<'a, M: Embedding> Config<'a, M> {
         R: DuplexSpongeInit<U = u8>,
         M::Target: Codec,
     {
-        let msg_len = message.len();
         let mut answers = Vec::with_capacity(ood_points.len());
         for &point in ood_points {
-            let f_eval = message.mixed_univariate_evaluate(&Identity::<M::Target>::new(), point);
-            let answer = match &self.mode {
-                CodeSwitchMode::Standard => f_eval,
-                CodeSwitchMode::ZeroKnowledge { .. } => {
-                    let mask_eval = univariate_evaluate(mask, point);
-                    let shift = point.pow([msg_len as u64]);
-                    f_eval + shift * mask_eval
-                }
-            };
+            let answer = message.mixed_univariate_evaluate(&Identity::<M::Target>::new(), point);
             prover_state.prover_message(&answer);
             answers.push(answer);
         }
@@ -397,30 +325,17 @@ impl<'a, M: Embedding> Config<'a, M> {
     /// Update the resident covector. Constraint metadata is transcript-sized;
     /// only the witness-sized covector remains on the selected backend.
     fn update_covector(
-        &self,
         covector: &mut Buffer<M::Target>,
         ood_rlc_coeffs: &Buffer<M::Target>,
         ood_points: &[M::Target],
         in_domain_rlc_coeffs: &Buffer<M::Target>,
         in_domain_points: &[M::Target],
     ) {
-        match &self.mode {
-            CodeSwitchMode::Standard => {
-                let mut points = Vec::with_capacity(ood_points.len() + in_domain_points.len());
-                points.extend_from_slice(ood_points);
-                points.extend_from_slice(in_domain_points);
-                let scalars = ood_rlc_coeffs.concat(in_domain_rlc_coeffs);
-                covector.accumulate_geometric(&points, &scalars, covector.len());
-            }
-            CodeSwitchMode::ZeroKnowledge { .. } => {
-                covector.accumulate_geometric(ood_points, ood_rlc_coeffs, covector.len());
-                covector.accumulate_geometric(
-                    in_domain_points,
-                    in_domain_rlc_coeffs,
-                    self.source.masked_message_length(),
-                );
-            }
-        }
+        let mut points = Vec::with_capacity(ood_points.len() + in_domain_points.len());
+        points.extend_from_slice(ood_points);
+        points.extend_from_slice(in_domain_points);
+        let scalars = ood_rlc_coeffs.concat(in_domain_rlc_coeffs);
+        covector.accumulate_geometric(&points, &scalars, covector.len());
     }
 
     /// Verify the code-switch.
@@ -430,25 +345,6 @@ impl<'a, M: Embedding> Config<'a, M> {
     /// It must match what the prover received from the same transcript —
     /// not caller-supplied randomness. See `prove` doc for details.
     ///
-    /// Returns the target commitment. In ZK mode, the caller **must**
-    /// additionally run `mask_proximity::verify` on the mask commitment
-    /// to ensure the mask oracle `(r, s)` is close to a `C_zk` codeword.
-    /// Without this check, soundness is not guaranteed.
-    ///
-    /// # Soundness composition note
-    ///
-    /// This verifier checks the OOD/in-domain consistency of the target
-    /// codeword `g` against transcript-supplied mask values `s(α_i)`. It
-    /// does **not** check that `s` is close to a `C_zk` codeword — that
-    /// is the job of mask-proximity (Construction 7.2). Without a
-    /// downstream mask-proximity invocation against the same `s`, a
-    /// prover can submit non-codeword mask values that satisfy the OOD
-    /// equation, breaking the soundness reduction in Theorem 9.10.
-    ///
-    /// In the orchestrated WHIR protocol, the orchestrator owns the
-    /// per-round mask tree containing `s` and is responsible for
-    /// running `mask_proximity::verify` on that same tree before
-    /// accepting the round.
     /// Shared transcript work: receive target commitment, verify source opening,
     /// sample batching coefficients, update `sum`. Returns the target commitment
     /// and the parameters needed to update a covector (explicitly or implicitly).
@@ -550,7 +446,7 @@ impl<'a, M: Embedding> Config<'a, M> {
         covector.scalar_mul(params.original_sl_coeff);
         let ood_rlc_coeffs = Buffer::from(params.ood_rlc_coeffs);
         let in_domain_rlc_coeffs = Buffer::from(params.in_domain_rlc_coeffs);
-        self.update_covector(
+        Self::update_covector(
             covector,
             &ood_rlc_coeffs,
             &params.ood_eval_points,
@@ -566,11 +462,8 @@ impl<M: Embedding> fmt::Display for Config<'_, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "CodeSwitch(source={}, target={}, ood={}, zk={})",
-            self.source,
-            self.target,
-            self.out_domain_samples,
-            self.is_zk(),
+            "CodeSwitch(source={}, target={}, ood={})",
+            self.source, self.target, self.out_domain_samples,
         )
     }
 }
@@ -583,7 +476,7 @@ mod tests {
     use ark_std::rand::{
         distributions::Standard, prelude::Distribution, rngs::StdRng, Rng, RngCore, SeedableRng,
     };
-    use proptest::{bool, prelude::Strategy, prop_assume, proptest, sample::select};
+    use proptest::{prelude::Strategy, prop_assume, proptest, sample::select};
 
     use super::*;
     #[cfg(debug_assertions)]
@@ -606,7 +499,6 @@ mod tests {
     struct TestConfig<M: Embedding> {
         source: IrsConfig<M>,
         target: IrsConfig<Identity<M::Target>>,
-        mode: CodeSwitchMode,
         out_domain_samples: usize,
     }
 
@@ -616,7 +508,6 @@ mod tests {
                 &self.source,
                 &self.target,
                 self.out_domain_samples,
-                self.mode.clone(),
                 proof_of_work::Config::none(),
             )
         }
@@ -633,79 +524,40 @@ mod tests {
 
             let scalars = (
                 select(valid_sizes),
-                0_usize..=3, // src_mask_len (source IRS randomness, post-fold)
-                bool::ANY,   // zk
                 1_usize..=5, // ood (= code-switch t_ood; ≥ 1 per Construction 9.7)
-                0_usize..=5, // fresh_s_len (≥ ood for assumption (c))
                 select(vec![1_usize, 2, 4]), // ι_s (source interleaving)
-                0_usize..=10, // target.in_domain_samples (t'_in)
             );
 
-            scalars.prop_flat_map(
-                move |(size, src_mask_len, zk, ood, fresh_s_len, iota_s, t_in)| {
-                    // Bound 3 assumption (c): ℓ_zk - r ≥ t_ood ⇒ fresh_s_len ≥ ood.
-                    // Also enforce `ℓ_zk = r + fresh_s_len > 0` so NonZeroUsize
-                    // construction below is total in ZK mode.
-                    let fresh_s_len = if zk {
-                        let min_fresh = usize::from(src_mask_len == 0);
-                        fresh_s_len.max(ood).max(min_fresh)
-                    } else {
-                        fresh_s_len
-                    };
-                    // Bound 4 assumption (a): target.mask_length ≥ t' = t_in + ood.
-                    let target_mask = if zk { t_in + ood } else { 0 };
-                    let source_mask = if zk { src_mask_len } else { 0 };
+            scalars.prop_flat_map(move |(size, ood, iota_s)| {
+                IrsConfig::arbitrary(embedding.clone(), 1, size, 0, iota_s).prop_flat_map(
+                    move |source| {
+                        // ι_t must divide msg_len and be a power of 2.
+                        let msg_len = source.message_length();
+                        let iota_t_choices: Vec<usize> = [1, 2, 4]
+                            .into_iter()
+                            .filter(|&i| msg_len.is_multiple_of(i))
+                            .collect();
 
-                    IrsConfig::arbitrary(embedding.clone(), 1, size, source_mask, iota_s)
-                        .prop_flat_map(move |source| {
-                            // ι_t must divide msg_len and be a power of 2.
-                            let msg_len = source.message_length();
-                            let iota_t_choices: Vec<usize> = [1, 2, 4]
-                                .into_iter()
-                                .filter(|&i| msg_len.is_multiple_of(i))
-                                .collect();
-
-                            select(iota_t_choices).prop_flat_map(move |iota_t| {
-                                // target.vector_size = ℓ; C' = D^{ι_t} where D's
-                                // message length = ℓ / ι_t.
-                                let target = IrsConfig::<Identity<M::Target>>::arbitrary(
-                                    Identity::new(),
-                                    1,
-                                    msg_len,
-                                    target_mask,
-                                    iota_t,
-                                );
-                                let source = source.clone();
-                                target.prop_map(move |mut target| {
-                                    // IrsConfig::arbitrary samples in_domain_samples
-                                    // in [0,10] independently of mask_length; pin it
-                                    // to the value target_mask was sized for so
-                                    // assumption (a) holds.
-                                    if zk {
-                                        target.set_in_domain_samples_for_test(t_in);
-                                    }
-                                    // r = post-fold randomness length (ι_s parallel
-                                    // masks fold to a single length-mask_length chunk).
-                                    let r = source.mask_length();
-                                    let mode = if zk {
-                                        CodeSwitchMode::ZeroKnowledge {
-                                            message_mask_length: NonZeroUsize::new(r + fresh_s_len)
-                                                .expect("ZK ⇒ r + fresh_s_len > 0"),
-                                        }
-                                    } else {
-                                        CodeSwitchMode::Standard
-                                    };
-                                    Self {
-                                        source: source.clone(),
-                                        target,
-                                        out_domain_samples: ood,
-                                        mode,
-                                    }
-                                })
+                        select(iota_t_choices).prop_flat_map(move |iota_t| {
+                            // target.vector_size = ℓ; C' = D^{ι_t} where D's
+                            // message length = ℓ / ι_t.
+                            let target = IrsConfig::<Identity<M::Target>>::arbitrary(
+                                Identity::new(),
+                                1,
+                                msg_len,
+                                0,
+                                iota_t,
+                            );
+                            let source = source.clone();
+                            target.prop_map(move |target| Self {
+                                source: source.clone(),
+                                target,
+                                out_domain_samples: ood,
                             })
                         })
-                },
-            )
+                    },
+                )
+            })
         }
     }
 
@@ -719,33 +571,6 @@ mod tests {
     {
         let log_iota = config.source.interleaving_depth().trailing_zeros() as usize;
         random_vector(rng, log_iota)
-    }
-
-    /// Simulate what the orchestrator does: build (r || fresh_s) where r is
-    /// the *folded* source IRS randomness. Returns empty vec in non-ZK mode.
-    fn build_mask_msg<F: Field>(
-        config: &Config<'_, Identity<F>>,
-        source_witness: &IrsWitness<F>,
-        folding_randomness: &[F],
-        rng: &mut impl RngCore,
-    ) -> Vec<F>
-    where
-        Standard: Distribution<F>,
-    {
-        if !config.is_zk() {
-            return Vec::new();
-        }
-        // Lift ι parallel masks (total length source.mask_length × ι) and fold
-        // chunks of length source.mask_length down to a single chunk. Masks
-        // are stored in whir's canonical per-poly contiguous layout.
-        let raw = lift(config.source.embedding(), source_witness.masks.to_slice());
-        let mut mask = fold_chunks(&raw, config.source.mask_length(), folding_randomness);
-        // Append fresh padding s of length message_mask_length - source.mask_length.
-        mask.extend(random_vector::<F>(
-            rng,
-            config.message_mask_length() - mask.len(),
-        ));
-        mask
     }
 
     fn test_config<F: Field + Codec>(seed: u64, config: &Config<'_, Identity<F>>)
@@ -776,7 +601,6 @@ mod tests {
         // Post-fold message Fold(f_full, γ) of length message_length.
         let folded_message =
             fold_chunks(&f_full, config.source.message_length(), &folding_randomness);
-        let mask_msg = build_mask_msg(config, &source_witness, &folding_randomness, &mut rng);
         let folded_message_buffer = Buffer::from(folded_message.as_slice());
         let mut covector = Buffer::from(covector);
 
@@ -790,7 +614,6 @@ mod tests {
                 sum: &mut prover_sum,
             },
             &folding_randomness,
-            &mask_msg,
         );
         let proof = prover_state.proof();
 
@@ -836,21 +659,10 @@ mod tests {
         let folding_randomness = sample_folding_randomness(config, &mut rng);
         let folded_message =
             fold_chunks(&f_full, config.source.message_length(), &folding_randomness);
-        let mask_msg = build_mask_msg(config, &source_witness, &folding_randomness, &mut rng);
 
         // h is the post-fold polynomial whose inner product with covector
-        // should equal the verifier sum:
-        // - non-ZK: h = folded_message (length message_length)
-        // - ZK:     h = [folded_message; mask_msg] (length message_length + l_zk)
-        let h: Vec<F> = if mask_msg.is_empty() {
-            folded_message.clone()
-        } else {
-            folded_message
-                .iter()
-                .chain(mask_msg.iter())
-                .copied()
-                .collect()
-        };
+        // should equal the verifier sum.
+        let h: Vec<F> = folded_message.clone();
         let initial_mu = dot(&h, &covector);
         let mut prover_sum = initial_mu;
         let folded_message = Buffer::from(folded_message);
@@ -866,7 +678,6 @@ mod tests {
                 sum: &mut prover_sum,
             },
             &folding_randomness,
-            &mask_msg,
         );
         let proof = prover_state.proof();
 
@@ -914,7 +725,6 @@ mod tests {
         let folded_message =
             fold_chunks(&f_full, config.source.message_length(), &folding_randomness);
 
-        // For non-ZK and source.mask_length == 0, h = folded_message and identity holds.
         let initial_mu = dot(&folded_message, &covector);
         let mut prover_sum = initial_mu;
 
@@ -933,7 +743,6 @@ mod tests {
                 sum: &mut prover_sum,
             },
             &folding_randomness,
-            &[],
         );
         let proof = prover_state.proof();
 
@@ -1026,13 +835,7 @@ mod tests {
             interleaving_depth: 1,
             ..params.clone()
         });
-        let config = Config::new(
-            &source,
-            &target,
-            1,
-            CodeSwitchMode::Standard,
-            PowConfig::none(),
-        );
+        let config = Config::new(&source, &target, 1, PowConfig::none());
         for (rate, fewer_queries) in [(0.125, false), (0.25, true)] {
             let mut committed_source = IrsConfig::new(IrsParams {
                 rate,
@@ -1074,12 +877,7 @@ mod tests {
     #[test]
     fn test_tampered_ood() {
         crate::test_utils::init();
-        let configs = TestConfig::arbitrary(Identity::<fields::Field64>::new()).prop_filter(
-            "non-ZK",
-            |config| {
-                matches!(config.mode, CodeSwitchMode::Standard) && config.source.mask_length() == 0
-            },
-        );
+        let configs = TestConfig::arbitrary(Identity::<fields::Field64>::new());
         proptest!(|(seed: u64, config in configs)| {
             test_tampered_ood_config(seed, &config.view());
         });

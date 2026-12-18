@@ -321,7 +321,6 @@ where
             sum: &mut state.sum,
         },
         &opening.round_challenges,
-        &[],
     );
     if let Some((masks, (layout, next_mask))) = state.masks.as_mut().zip(mask_plan) {
         masks.claims.subtract_target_mask(
