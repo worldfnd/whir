@@ -11,10 +11,7 @@ use crate::{
     },
     bits::Bits,
     decoding::decoding_distance,
-    protocols::{
-        irs_commit::{Config as Irs, IrsMode},
-        proof_of_work::Config as Pow,
-    },
+    protocols::{irs_commit::Config as Irs, proof_of_work::Config as Pow},
 };
 type Target<M> = Irs<Identity<<M as Embedding>::Target>>;
 
@@ -44,8 +41,8 @@ pub(super) fn out_of_domain_bits(field: f64, n: usize) -> Result<f64> {
 /// §5.3 preserves degree; Appendix A requires delta/2 <= theta < 1-sqrt(1-delta).
 pub(super) fn validate_zk_code<M: Embedding>(code: &Irs<M>, columns: Option<usize>) -> Result<()> {
     require(
-        matches!(code.mode(), IrsMode::Standard) && code.regime() == DecodingRegime::Johnson,
-        "zero-knowledge mode requires standard IRS encoding and Johnson decoding",
+        code.regime() == DecodingRegime::Johnson,
+        "zero-knowledge mode requires Johnson decoding",
     )?;
     let rho = code.rate();
     let theta = 1.0 - 2_f64.powf(decoding_distance(code.regime(), rho));

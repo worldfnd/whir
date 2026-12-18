@@ -177,7 +177,6 @@ where
 {
     assert_eq!(config.interleaving_depth(), 1);
     assert_eq!(config.num_messages() * commitments.len(), weights.len());
-    assert_eq!(config.mask_length(), 0);
     let evaluations = config.verify(vs, commitments)?;
     let values = evaluate_points(message, &evaluations.points);
     for (actual, expected) in zip_strict(values, evaluations.values(weights)) {

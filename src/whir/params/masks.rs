@@ -25,7 +25,7 @@ impl WitnessMaskConfig {
             .in_domain_samples()
             .checked_add(incoming)
             .ok_or(DeriveError("dimension overflow"))?;
-        if code.num_vectors() != 1 || code.mask_length() != 0 {
+        if code.num_vectors() != 1 {
             return Err(DeriveError("invalid witness mask"));
         }
         if length > code.message_length() {

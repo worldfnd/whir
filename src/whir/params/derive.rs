@@ -15,7 +15,7 @@ use crate::{
     protocols::{
         basecase::Config as BasecaseConfig,
         code_switch::Config as CodeSwitchConfig,
-        irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
+        irs_commit::{Config as IrsConfig, IrsParams},
         sumcheck::{Config as SumcheckConfig, SumcheckMaskLen, SumcheckMode},
     },
     type_info::Typed,
@@ -285,7 +285,6 @@ pub(super) fn solve_with_num_vectors<M: Embedding + Default>(
         vector_size: ctx.size,
         interleaving_depth: depth,
         rate,
-        mode: IrsMode::Standard,
     })
     .map_err(|_| DeriveError("codeword exceeds NTT order"))
 }

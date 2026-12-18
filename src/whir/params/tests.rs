@@ -11,7 +11,7 @@ use crate::{
     decoding::decoding_bounds,
     hash::BLAKE3,
     protocols::{
-        irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
+        irs_commit::{Config as IrsConfig, IrsParams},
         proof_of_work::Config as PowConfig,
     },
     test_utils::assert_close,
@@ -71,7 +71,6 @@ pub(super) fn code<M: Embedding + Default>(
         vector_size: size,
         interleaving_depth: depth,
         rate,
-        mode: IrsMode::Standard,
     })
 }
 

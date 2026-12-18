@@ -89,7 +89,6 @@ impl<'a, F: Field> Config<'a, F> {
         }
 
         prover_state.prover_messages(vector.to_slice());
-        prover_state.prover_messages(witness.masks.to_slice());
         // Grind the final-query gap after the vector is fixed, before the indices are drawn.
         self.pow.prove(prover_state);
 
@@ -140,18 +139,13 @@ impl<'a, F: Field> Config<'a, F> {
         }
 
         let vector = verifier_state.prover_messages_vec(self.commit.vector_size())?;
-        let irs_randomness = verifier_state
-            .prover_messages_vec(self.commit.mask_length() * self.commit.num_messages())?;
         self.pow.verify(verifier_state)?;
 
         let evals = self.commit.verify(verifier_state, &[commitment])?;
 
-        // Spot-check: Enc_C(vector, irs_randomness)(x) = opened_row(x).
+        // Spot-check: Enc_C(vector)(x) = opened_row(x).
         for (&point, value) in zip_strict(&evals.points, evals.values(&[F::ONE])) {
-            let expected = univariate_evaluate(&vector, point)
-                + point.pow([self.commit.message_length() as u64])
-                    * univariate_evaluate(&irs_randomness, point);
-            verify!(value == expected);
+            verify!(value == univariate_evaluate(&vector, point));
         }
 
         let point = self
@@ -243,9 +237,8 @@ mod tests {
         Standard: Distribution<F>,
     {
         crate::test_utils::init();
-        let configs = (0_usize..1 << 10, 0_usize..1 << 10).prop_flat_map(|(size, mask_length)| {
-            irs_commit::Config::arbitrary(Identity::<F>::new(), 1, size, mask_length, 1)
-        });
+        let configs = (0_usize..1 << 10)
+            .prop_flat_map(|size| irs_commit::Config::arbitrary(Identity::<F>::new(), 1, size, 1));
         proptest!(|(seed: u64, commit in configs, pow in proof_of_work::Config::arbitrary())| {
             let config = Config::new(
                 &commit,
@@ -268,9 +261,8 @@ mod tests {
         crate::test_utils::init();
         let pow = proof_of_work::Config::grind_to(Bits::new(30.0), Bits::new(0.0), BLAKE3).unwrap();
         // Size 0 returns before the PoW: there is nothing to open.
-        let commits = (1_usize..1 << 10, 0_usize..1 << 10).prop_flat_map(|(size, mask_length)| {
-            irs_commit::Config::arbitrary(Identity::<F>::new(), 1, size, mask_length, 1)
-        });
+        let commits = (1_usize..1 << 10)
+            .prop_flat_map(|size| irs_commit::Config::arbitrary(Identity::<F>::new(), 1, size, 1));
         proptest!(|(seed: u64, commit in commits)| {
             let sumcheck = sumcheck::Config::new(
                 commit.vector_size(),

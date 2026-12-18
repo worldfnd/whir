@@ -121,11 +121,6 @@ impl<'a, M: Embedding> Config<'a, M> {
             source_config.interleaving_depth().is_power_of_two(),
             "source.interleaving_depth must be a power of 2"
         );
-        assert_eq!(
-            source_config.mask_length(),
-            0,
-            "code-switch source must not carry IRS randomness",
-        );
 
         Self {
             source: source_config,
@@ -163,7 +158,6 @@ impl<'a, M: Embedding> Config<'a, M> {
             (
                 committed_source.num_vectors(),
                 committed_source.message_length(),
-                committed_source.mode(),
                 committed_source.codeword_length(),
                 committed_source.in_domain_samples(),
                 committed_source.deduplicate_in_domain(),
@@ -172,7 +166,6 @@ impl<'a, M: Embedding> Config<'a, M> {
             (
                 self.source.num_vectors(),
                 self.source.message_length(),
-                self.source.mode(),
                 self.source.codeword_length(),
                 self.source.in_domain_samples(),
                 self.source.deduplicate_in_domain(),
@@ -484,10 +477,7 @@ mod tests {
         algebra::fields::Field64,
         decoding::DecodingRegime,
         hash::BLAKE3,
-        protocols::{
-            irs_commit::{IrsMode, IrsParams},
-            proof_of_work::Config as PowConfig,
-        },
+        protocols::{irs_commit::IrsParams, proof_of_work::Config as PowConfig},
         transcript::codecs::Empty,
     };
     use crate::{
@@ -529,7 +519,7 @@ mod tests {
             );
 
             scalars.prop_flat_map(move |(size, ood, iota_s)| {
-                IrsConfig::arbitrary(embedding.clone(), 1, size, 0, iota_s).prop_flat_map(
+                IrsConfig::arbitrary(embedding.clone(), 1, size, iota_s).prop_flat_map(
                     move |source| {
                         // ι_t must divide msg_len and be a power of 2.
                         let msg_len = source.message_length();
@@ -545,7 +535,6 @@ mod tests {
                                 Identity::new(),
                                 1,
                                 msg_len,
-                                0,
                                 iota_t,
                             );
                             let source = source.clone();
@@ -827,20 +816,16 @@ mod tests {
             vector_size: 32,
             interleaving_depth: 4,
             rate: 0.25,
-            mode: IrsMode::Standard,
         };
-        let source = IrsConfig::<Identity<Field64>>::new(params.clone());
+        let source = IrsConfig::<Identity<Field64>>::new(params);
         let target = IrsConfig::new(IrsParams {
             vector_size: source.message_length(),
             interleaving_depth: 1,
-            ..params.clone()
+            ..params
         });
         let config = Config::new(&source, &target, 1, PowConfig::none());
         for (rate, fewer_queries) in [(0.125, false), (0.25, true)] {
-            let mut committed_source = IrsConfig::new(IrsParams {
-                rate,
-                ..params.clone()
-            });
+            let mut committed_source = IrsConfig::new(IrsParams { rate, ..params });
             committed_source.set_in_domain_samples_for_test(
                 config.source.in_domain_samples() - usize::from(fewer_queries),
             );
