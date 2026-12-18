@@ -66,8 +66,9 @@ fn transpose_copy<F: Sized + Copy + Send>(src: MatrixMut<'_, F>, mut dst: Matrix
 
     let (rows, cols) = (src.rows(), src.cols());
 
-    // Direct element-wise transposition for small matrices (avoids recursion overhead)
-    if rows * cols <= workload_size::<F>() / 2 {
+    // Direct element-wise transposition for small matrices (avoids recursion overhead).
+    // A single element is always a base case, even when `F` outgrows the workload.
+    if rows * cols <= (workload_size::<F>() / 2).max(1) {
         unsafe {
             for i in 0..rows {
                 for j in 0..cols {
@@ -113,7 +114,7 @@ fn transpose_square<F: Sized + Send>(mut m: MatrixMut<F>) {
     debug_assert!(m.rows().is_power_of_two());
     let size = m.rows();
 
-    if size * size > workload_size::<F>() {
+    if size * size > workload_size::<F>().max(1) {
         // Recurse into quadrants.
         // This results in a cache-oblivious algorithm.
         let n = size / 2;
@@ -148,7 +149,6 @@ fn transpose_square_swap<F: Sized + Send>(mut a: MatrixMut<'_, F>, mut b: Matrix
     debug_assert_eq!(a.rows(), b.cols());
     debug_assert_eq!(a.cols(), b.rows());
     debug_assert!(a.rows().is_power_of_two());
-    debug_assert!(workload_size::<F>() >= 2);
 
     let size = a.rows();
 
