@@ -13,7 +13,7 @@ use zerocopy::IntoBytes;
 use crate::{
     buffer::{Buffer, BufferOps},
     engines::EngineId,
-    hash::{self, engine_supports, Hash, HashEngine, ENGINES},
+    hash::{self, Hash, HashEngine, ENGINES},
     transcript::{
         DuplexSpongeInit, DuplexSpongeInterface, ProverState, VerificationError,
         VerificationResult, VerifierState,
@@ -72,13 +72,6 @@ impl Config {
             num_leaves,
             layers: vec![LayerConfig { hash_id }; layers_for_size(num_leaves)],
         }
-    }
-
-    /// Whether every layer's engine is registered and hashes 64-byte sibling pairs.
-    pub fn supports_hashes(&self) -> bool {
-        self.layers
-            .iter()
-            .all(|layer| engine_supports(layer.hash_id, 64))
     }
 
     pub const fn num_nodes(&self) -> usize {

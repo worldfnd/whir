@@ -25,6 +25,7 @@ use crate::{
     buffer::{Buffer, BufferMath, BufferOps},
     decoding::{decoding_bounds, decoding_distance, DecodingRegime},
     engines::EngineId,
+    hash::engine_supports,
     protocols::{challenge_indices::challenge_indices, matrix_commit},
     transcript::{
         Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage, ProverState,
@@ -194,8 +195,8 @@ impl<M: Embedding> Config<M> {
         num_cols
             .checked_mul(codeword_length)
             .ok_or(IrsParamsError::InvalidDimensions)?;
-        let matrix_commit = matrix_commit::Config::with_hash(hash_id, codeword_length, num_cols);
-        if !matrix_commit.merkle_tree.supports_hashes() {
+        // Leaves and Merkle nodes share `hash_id`; nodes are 64 bytes.
+        if !engine_supports(hash_id, 64) {
             return Err(IrsParamsError::UnsupportedHash);
         }
         let rate = message_length as f64 / codeword_length as f64;
@@ -208,7 +209,7 @@ impl<M: Embedding> Config<M> {
             vector_size,
             codeword_length,
             interleaving_depth,
-            matrix_commit,
+            matrix_commit: matrix_commit::Config::with_hash(hash_id, codeword_length, num_cols),
             regime: decoding_regime,
             in_domain_samples,
             deduplicate_in_domain: false,
@@ -623,7 +624,7 @@ pub(crate) mod tests {
             ntt::NTT,
             random_vector, univariate_evaluate,
         },
-        hash::BLAKE3,
+        hash::{BLAKE3, COPY},
         transcript::{codecs::U64, DomainSeparator},
     };
 
@@ -649,6 +650,21 @@ pub(crate) mod tests {
                 Err(IrsParamsError::RateTooHigh { rate: 1.0 })
             );
         }
+    }
+
+    #[test]
+    fn try_new_rejects_copy_hash_for_single_leaf_tree() {
+        // A zero-length vector gives a 1-leaf tree with no node layers.
+        let result = Config::<Identity<fields::Field64>>::try_new(IrsParams {
+            security_target: 40.0,
+            decoding_regime: DecodingRegime::Johnson,
+            hash_id: COPY,
+            num_vectors: 1,
+            vector_size: 0,
+            interleaving_depth: 1,
+            rate: 0.5,
+        });
+        assert_eq!(result, Err(IrsParamsError::UnsupportedHash));
     }
 
     #[test]
