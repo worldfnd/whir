@@ -330,16 +330,10 @@ mod tests {
         let round = config.first_round().unwrap();
         let mask = round.masks.unwrap();
         let range = layout.witness_masks[0].clone();
-        let CommittedState::Round {
-            message,
-            irs_witness,
-        } = &committed.state
-        else {
+        let CommittedState::Round { message, .. } = &committed.state else {
             panic!("expected a folding round");
         };
         assert_eq!(message.len(), config.padded_vector_size());
-        assert!(irs_witness.masks.is_empty());
-        assert!(joint.irs_witness.masks.is_empty());
         let block_len = round.code_switch.source().message_length();
         for (index, &value) in message.to_slice().iter().enumerate() {
             let column = index / block_len;
@@ -362,16 +356,11 @@ mod tests {
         let joint = committed.joint_masks.as_ref().unwrap();
         let layout = config.joint_masks().unwrap();
         let range = layout.witness_masks[0].clone();
-        let CommittedState::Basecase {
-            message,
-            irs_witness,
-        } = &committed.state
-        else {
+        let CommittedState::Basecase { message, .. } = &committed.state else {
             panic!("expected a basecase-only commitment");
         };
         assert_eq!(message.len(), config.padded_vector_size());
         assert!(message.len() > config.params().size);
-        assert!(irs_witness.masks.is_empty());
         for (index, &value) in message.to_slice().iter().enumerate() {
             let original = if index < 8 {
                 Field64_2::ONE
@@ -402,25 +391,17 @@ mod tests {
             let committed = roundtrip(&config);
             assert!(committed.joint_masks.is_none());
             match &committed.state {
-                CommittedState::Round {
-                    message,
-                    irs_witness,
-                } => {
+                CommittedState::Round { message, .. } => {
                     assert!(message
                         .to_slice()
                         .iter()
                         .all(|value| *value == Field64::ONE));
-                    assert!(irs_witness.masks.is_empty());
                 }
-                CommittedState::Basecase {
-                    message,
-                    irs_witness,
-                } => {
+                CommittedState::Basecase { message, .. } => {
                     assert!(message
                         .to_slice()
                         .iter()
                         .all(|value| *value == Field64_2::ONE));
-                    assert!(irs_witness.masks.is_empty());
                 }
             }
         }

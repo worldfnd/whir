@@ -10,7 +10,7 @@ use zerocopy::IntoBytes;
 use crate::{
     bits::Bits,
     engines::EngineId,
-    hash::{Hash, BLAKE3, ENGINES},
+    hash::{engine_supports, Hash, BLAKE3, ENGINES},
     transcript::{
         codecs::U64, DuplexSpongeInit, DuplexSpongeInterface, ProverState, VerificationResult,
         VerifierMessage, VerifierState,
@@ -34,6 +34,10 @@ pub enum PowError {
     /// (`MAX_DIFFICULTY = 60` bits, matching the grinding engine's capacity).
     #[error("required {required} bits exceeds the {max} grind cap")]
     GapExceedsGrindCap { required: Bits, max: Bits },
+    /// Grinding is needed, but the hash engine is not registered or cannot
+    /// hash the 64-byte challenge and nonce.
+    #[error("hash engine cannot hash proof-of-work inputs")]
+    UnsupportedHash,
 }
 
 /// Largest gap a single grind slot can close (in bits).
@@ -42,7 +46,8 @@ pub const MAX_DIFFICULTY: f64 = 60.0;
 pub fn threshold(difficulty: Bits) -> u64 {
     assert!((0.0..=MAX_DIFFICULTY).contains(&difficulty.into()));
 
-    let threshold = (64.0 - f64::from(difficulty)).exp2().ceil();
+    // Floor so at most 2^(64 − difficulty) hashes pass.
+    let threshold = (64.0 - f64::from(difficulty)).exp2().floor();
     #[allow(clippy::cast_sign_loss)]
     if threshold >= u64::MAX as f64 {
         u64::MAX
@@ -77,6 +82,8 @@ impl Config {
     ///
     /// Returns [`PowError::GapExceedsGrindCap`] if the required difficulty
     /// exceeds [`MAX_DIFFICULTY`] — the spec is too tight for any single slot.
+    /// Returns [`PowError::UnsupportedHash`] if grinding is needed and
+    /// `hash_id` cannot hash 64-byte inputs.
     pub fn grind_to(
         target: Bits,
         analytic_error: Bits,
@@ -89,10 +96,11 @@ impl Config {
                 max: Bits::new(MAX_DIFFICULTY),
             });
         }
-        Ok(Self {
-            hash_id,
-            threshold: threshold(Bits::new(gap)),
-        })
+        let threshold = threshold(Bits::new(gap));
+        if threshold != u64::MAX && !engine_supports(hash_id, 64) {
+            return Err(PowError::UnsupportedHash);
+        }
+        Ok(Self { hash_id, threshold })
     }
 
     #[cfg_attr(feature = "tracing", instrument(skip_all, fields(engine)))]
@@ -226,7 +234,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        hash::tests::hash_for_size,
+        hash::{tests::hash_for_size, COPY},
         transcript::{codecs::Empty, DomainSeparator},
     };
 
@@ -279,6 +287,29 @@ mod tests {
             let max = threshold(Bits::new(bits.floor()));
             assert!((min..=max).contains(&t));
         });
+    }
+
+    #[test]
+    fn threshold_rounds_down() {
+        // 2^4.1 ≈ 17.15: 18 would accept more hashes than 59.9 bits allow.
+        assert_eq!(threshold(Bits::new(59.9)), 17);
+        let pow = Config::grind_to(Bits::new(60.0), Bits::new(0.1), BLAKE3).unwrap();
+        assert!(Bits::new(0.1) + pow.difficulty() >= Bits::new(60.0));
+        // 2^(64 − 15.939…) lies in (…224, …225). With …225, `analytic + difficulty`
+        // still rounds to 128.0 in f64, so a sum check cannot catch the overshoot.
+        let pow =
+            Config::grind_to(Bits::new(128.0), Bits::new(112.060_124_805_287_83), BLAKE3).unwrap();
+        assert_eq!(pow.threshold, 293_453_410_851_224);
+    }
+
+    #[test]
+    fn grind_to_rejects_hash_that_cannot_hash_pow_input() {
+        assert_eq!(
+            Config::grind_to(Bits::new(80.0), Bits::new(20.0), COPY),
+            Err(PowError::UnsupportedHash)
+        );
+        // No grinding needed: the hash is never used.
+        assert!(Config::grind_to(Bits::new(80.0), Bits::new(80.0), COPY).is_ok());
     }
 
     #[test]

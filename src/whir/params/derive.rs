@@ -13,9 +13,9 @@ use crate::{
     bits::Bits,
     decoding::rate,
     protocols::{
-        basecase::{BasecaseMode, Config as BasecaseConfig},
-        code_switch::{CodeSwitchMode, Config as CodeSwitchConfig},
-        irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
+        basecase::Config as BasecaseConfig,
+        code_switch::Config as CodeSwitchConfig,
+        irs_commit::{Config as IrsConfig, IrsParams, IrsParamsError},
         sumcheck::{Config as SumcheckConfig, SumcheckMaskLen, SumcheckMode},
     },
     type_info::Typed,
@@ -24,6 +24,20 @@ use crate::{
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 #[error("{0}")]
 pub struct DeriveError(pub &'static str);
+
+impl From<IrsParamsError> for DeriveError {
+    fn from(error: IrsParamsError) -> Self {
+        Self(match error {
+            IrsParamsError::InvalidDimensions => "invalid code dimensions",
+            IrsParamsError::InvalidRate { .. } => "invalid rate",
+            IrsParamsError::InvalidSecurityTarget { .. } => "invalid security target",
+            IrsParamsError::UnsupportedField => "no NTT engine for the field",
+            IrsParamsError::CodewordTooLong { .. } => "codeword exceeds NTT order",
+            IrsParamsError::RateTooHigh { .. } => "rate too high for query soundness",
+            IrsParamsError::UnsupportedHash => "hash engine cannot hash Merkle nodes",
+        })
+    }
+}
 
 impl<M: Embedding + Default> ProtocolConfig<M> {
     pub fn derive(spec: Params) -> Result<Self> {
@@ -125,7 +139,6 @@ pub(super) fn round<'a, M: Embedding>(
             source,
             target,
             ood,
-            CodeSwitchMode::Standard,
             grind_to_at(spec, switch.unwrap(), "code switch")?,
         ),
     })
@@ -147,12 +160,7 @@ pub(super) fn terminal<'a, F: Field>(
         SumcheckMode::Standard,
     );
     let pow = grind_to_at(spec, Bits::new(code.rbr_queries()), "final queries")?;
-    Ok(BasecaseConfig::new(
-        code,
-        sumcheck,
-        BasecaseMode::Standard,
-        pow,
-    ))
+    Ok(BasecaseConfig::new(code, sumcheck, pow))
 }
 
 fn round_layout<M: Embedding + Default>(spec: &Params) -> Result<Vec<RoundContext>> {
@@ -291,7 +299,6 @@ pub(super) fn solve_with_num_vectors<M: Embedding + Default>(
         vector_size: ctx.size,
         interleaving_depth: depth,
         rate,
-        mode: IrsMode::Standard,
     })
-    .map_err(|_| DeriveError("codeword exceeds NTT order"))
+    .map_err(DeriveError::from)
 }

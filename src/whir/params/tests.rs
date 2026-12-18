@@ -9,9 +9,9 @@ use crate::{
     },
     bits::Bits,
     decoding::decoding_bounds,
-    hash::BLAKE3,
+    hash::{BLAKE3, COPY},
     protocols::{
-        irs_commit::{Config as IrsConfig, IrsMode, IrsParams},
+        irs_commit::{Config as IrsConfig, IrsParams},
         proof_of_work::Config as PowConfig,
     },
     test_utils::assert_close,
@@ -34,6 +34,25 @@ fn adaptive_weight_preserves_normalization() {
 #[modulus = "17"]
 #[generator = "3"]
 struct UnregisteredFieldConfig;
+
+#[test]
+fn derive_rejects_hash_that_cannot_hash_merkle_nodes() {
+    let result = ProtocolConfig::<Identity<Field64>>::derive(Params {
+        mode: Mode::Standard,
+        regime: Johnson,
+        bits: 80,
+        pow: 60,
+        hash: COPY,
+        size: 256,
+        rate: 2,
+        folds: [2, 2],
+        schedule: RateSchedule::Stepping,
+    });
+    assert_eq!(
+        result.unwrap_err(),
+        DeriveError("hash engine cannot hash Merkle nodes")
+    );
+}
 
 #[test]
 fn unsupported_zk_regime_fails_before_ntt_lookup() {
@@ -71,7 +90,6 @@ pub(super) fn code<M: Embedding + Default>(
         vector_size: size,
         interleaving_depth: depth,
         rate,
-        mode: IrsMode::Standard,
     })
 }
 

@@ -16,6 +16,5 @@ pub use multilinear::{
 pub(crate) use vector::geometric_accumulate_prefixes;
 pub use vector::{
     dot, geometric_accumulate, geometric_sequence, lift, mixed_dot, mixed_scalar_mul_add,
-    mixed_univariate_evaluate, random_vector, scalar_mul, scalar_mul_add, scalar_mul_add_new,
-    univariate_evaluate,
+    mixed_univariate_evaluate, random_vector, scalar_mul, scalar_mul_add, univariate_evaluate,
 };

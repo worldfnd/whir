@@ -32,7 +32,6 @@ impl<F: Field> Drop for JointMaskWitness<F> {
     fn drop(&mut self) {
         self.coefficients.wipe();
         self.opening_blinder.wipe();
-        self.irs_witness.masks.wipe();
         self.irs_witness.matrix.wipe();
     }
 }

@@ -25,6 +25,7 @@ use crate::{
     buffer::{Buffer, BufferMath, BufferOps},
     decoding::{decoding_bounds, decoding_distance, DecodingRegime},
     engines::EngineId,
+    hash::engine_supports,
     protocols::{challenge_indices::challenge_indices, matrix_commit},
     transcript::{
         Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage, ProverState,
@@ -33,22 +34,6 @@ use crate::{
     type_info::Typed,
     utils::zip_strict,
 };
-
-#[derive(Clone, PartialEq, Eq, Debug, Hash, Serialize, Deserialize)]
-pub enum IrsMode {
-    Standard,
-    ZeroKnowledge { mask_length: NonZeroUsize },
-}
-
-impl IrsMode {
-    /// Per-polynomial IRS randomness length. Returns 0 in Standard mode.
-    pub const fn mask_length(&self) -> usize {
-        match self {
-            Self::Standard => 0,
-            Self::ZeroKnowledge { mask_length } => mask_length.get(),
-        }
-    }
-}
 
 /// Commit to vectors over an fft-friendly field F
 #[must_use]
@@ -77,7 +62,7 @@ pub struct Config<M: Embedding> {
     regime: DecodingRegime,
 
     /// The number of in-domain samples.
-    in_domain_samples: usize,
+    in_domain_samples: NonZeroUsize,
 
     /// Whether to sort and deduplicate the in-domain samples.
     ///
@@ -85,15 +70,11 @@ pub struct Config<M: Embedding> {
     /// complexity, but it makes transcript pattern and control flow
     /// non-deterministic.
     deduplicate_in_domain: bool,
-
-    /// Standard / ZeroKnowledge.
-    mode: IrsMode,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash, Default, Serialize, Deserialize)]
 #[must_use]
 pub struct Witness<F: Field> {
-    pub masks: Buffer<F>,
     pub matrix: Buffer<F>,
     pub matrix_witness: matrix_commit::Witness,
 }
@@ -120,7 +101,7 @@ pub struct Evaluations<F> {
 ///
 /// `num_vectors`, `vector_size`, and `interleaving_depth` share a primitive
 /// type; named construction keeps call sites swap-proof.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct IrsParams {
     pub security_target: f64,
     pub decoding_regime: DecodingRegime,
@@ -129,14 +110,34 @@ pub struct IrsParams {
     pub vector_size: usize,
     pub interleaving_depth: usize,
     pub rate: f64,
-    pub mode: IrsMode,
 }
 
-/// The computed codeword length exceeds the NTT engine's supported order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("codeword length {length} exceeds the NTT engine's supported order")]
-pub struct CodewordLengthError {
-    pub length: usize,
+/// Why [`Config::try_new`] rejected its [`IrsParams`].
+#[derive(Debug, Clone, Copy, PartialEq, Error)]
+pub enum IrsParamsError {
+    /// `interleaving_depth` is zero or does not divide `vector_size`, or the
+    /// committed matrix size overflows `usize`.
+    #[error("invalid IRS dimensions")]
+    InvalidDimensions,
+    /// The requested rate is not in `(0, 1]`.
+    #[error("rate {rate} is not in (0, 1]")]
+    InvalidRate { rate: f64 },
+    /// The security target is negative or not finite.
+    #[error("security target {target} is not a finite non-negative number")]
+    InvalidSecurityTarget { target: f64 },
+    /// No NTT engine is registered for the field.
+    #[error("no NTT engine for the field")]
+    UnsupportedField,
+    /// The computed codeword length exceeds the NTT engine's supported order.
+    #[error("codeword length {length} exceeds the NTT engine's supported order")]
+    CodewordTooLong { length: usize },
+    /// The effective rate leaves no decoding distance (`1 − δ ≥ 1`), so no
+    /// number of queries gives soundness.
+    #[error("rate {rate} is too high for query soundness")]
+    RateTooHigh { rate: f64 },
+    /// The hash engine is not registered or cannot hash 64-byte Merkle nodes.
+    #[error("hash engine cannot hash Merkle nodes")]
+    UnsupportedHash,
 }
 
 impl<M: Embedding> Config<M> {
@@ -145,7 +146,7 @@ impl<M: Embedding> Config<M> {
     ///
     /// # Panics
     ///
-    /// If the codeword length exceeds the NTT engine's supported order.
+    /// If [`Config::try_new`] returns an error.
     pub fn new(params: IrsParams) -> Self
     where
         M: Default,
@@ -155,9 +156,9 @@ impl<M: Embedding> Config<M> {
 
     /// # Errors
     ///
-    /// [`CodewordLengthError`] when `masked_message_length / rate` exceeds the
-    /// NTT engine's supported order.
-    pub fn try_new(params: IrsParams) -> Result<Self, CodewordLengthError>
+    /// [`IrsParamsError`] when the parameters do not describe a sound,
+    /// representable code.
+    pub fn try_new(params: IrsParams) -> Result<Self, IrsParamsError>
     where
         M: Default,
     {
@@ -169,44 +170,38 @@ impl<M: Embedding> Config<M> {
             vector_size,
             interleaving_depth,
             rate,
-            mode,
         } = params;
-        assert!(vector_size.is_multiple_of(interleaving_depth));
-        assert!(rate > 0. && rate <= 1.);
+        if interleaving_depth == 0 || !vector_size.is_multiple_of(interleaving_depth) {
+            return Err(IrsParamsError::InvalidDimensions);
+        }
+        if !(rate > 0.0 && rate <= 1.0) {
+            return Err(IrsParamsError::InvalidRate { rate });
+        }
         let message_length = vector_size / interleaving_depth;
-        let masked_message_length = message_length + mode.mask_length();
         // `interleaved_encode` requires `codeword_length` to divide the NTT
-        // root order. `masked_message_length` is allowed to be arbitrary (the
-        // coset NTT zero-extends internally), so we only round the codeword
-        // side here. Use the unmasked codeword when it (a) fits the masked
-        // message and (b) keeps effective rate within 20% of the requested
-        // rate. This avoids a `next_order` jump caused by the small IRS
-        // randomness mask pushing the masked length past an NTT-smooth
-        // boundary (e.g. avoids 524288 → 589824, a 12.5% jump on a
-        // 2^17-message commit). When the mask is large enough that the
-        // effective rate would exceed 1.2 × requested (tail rounds at very low
-        // rates), fall back to sizing the codeword from the masked length.
+        // root order, so round the codeword up to the next supported order.
         #[allow(clippy::cast_sign_loss)]
         let codeword_length = {
-            let unmasked_target = (message_length as f64 / rate).ceil() as usize;
-            let unmasked =
-                ntt::next_order::<M::Source>(unmasked_target).ok_or(CodewordLengthError {
-                    length: unmasked_target,
-                })?;
-            let fits_masked = unmasked >= masked_message_length;
-            let effective_rate = masked_message_length as f64 / unmasked as f64;
-            if fits_masked && effective_rate <= 1.2 * rate {
-                unmasked
-            } else {
-                let masked_target = (masked_message_length as f64 / rate).ceil() as usize;
-                ntt::next_order::<M::Source>(masked_target).ok_or(CodewordLengthError {
-                    length: masked_target,
-                })?
-            }
+            let target = (message_length as f64 / rate).ceil() as usize;
+            ntt::NTT
+                .get::<M::Source>()
+                .ok_or(IrsParamsError::UnsupportedField)?
+                .next_order(target)
+                .ok_or(IrsParamsError::CodewordTooLong { length: target })?
         };
-        let rate = masked_message_length as f64 / codeword_length as f64;
+        let num_cols = interleaving_depth
+            .checked_mul(num_vectors)
+            .ok_or(IrsParamsError::InvalidDimensions)?;
+        num_cols
+            .checked_mul(codeword_length)
+            .ok_or(IrsParamsError::InvalidDimensions)?;
+        // Leaves and Merkle nodes share `hash_id`; nodes are 64 bytes.
+        if !engine_supports(hash_id, 64) {
+            return Err(IrsParamsError::UnsupportedHash);
+        }
+        let rate = message_length as f64 / codeword_length as f64;
 
-        let in_domain_samples = num_in_domain_queries(decoding_regime, security_target, rate).get();
+        let in_domain_samples = num_in_domain_queries(decoding_regime, security_target, rate)?;
 
         Ok(Self {
             embedding: Typed::<M>::default(),
@@ -214,15 +209,10 @@ impl<M: Embedding> Config<M> {
             vector_size,
             codeword_length,
             interleaving_depth,
-            matrix_commit: matrix_commit::Config::with_hash(
-                hash_id,
-                codeword_length,
-                interleaving_depth * num_vectors,
-            ),
+            matrix_commit: matrix_commit::Config::with_hash(hash_id, codeword_length, num_cols),
             regime: decoding_regime,
             in_domain_samples,
             deduplicate_in_domain: false,
-            mode,
         })
     }
 
@@ -266,20 +256,16 @@ impl<M: Embedding> Config<M> {
     }
 
     pub const fn in_domain_samples(&self) -> usize {
-        self.in_domain_samples
+        self.in_domain_samples.get()
     }
 
     pub const fn deduplicate_in_domain(&self) -> bool {
         self.deduplicate_in_domain
     }
 
-    pub const fn mode(&self) -> &IrsMode {
-        &self.mode
-    }
-
-    #[cfg(test)]
+    #[cfg(all(test, debug_assertions))]
     pub(crate) const fn set_in_domain_samples_for_test(&mut self, in_domain_samples: usize) {
-        self.in_domain_samples = in_domain_samples;
+        self.in_domain_samples = NonZeroUsize::new(in_domain_samples).unwrap();
     }
 
     pub const fn num_cols(&self) -> usize {
@@ -303,33 +289,19 @@ impl<M: Embedding> Config<M> {
         self.vector_size / self.interleaving_depth
     }
 
-    /// Per-polynomial IRS randomness length. Returns 0 in Standard mode.
-    pub const fn mask_length(&self) -> usize {
-        self.mode.mask_length()
-    }
-
-    /// Message length including mask coefficients.
-    pub fn masked_message_length(&self) -> usize {
-        self.message_length() + self.mask_length()
-    }
-
     pub fn evaluation_points(&self, indices: &[usize]) -> Vec<M::Source> {
-        ntt::evaluation_points::<M::Source>(
-            self.masked_message_length(),
-            self.codeword_length,
-            indices,
-        )
+        ntt::evaluation_points::<M::Source>(self.message_length(), self.codeword_length, indices)
     }
 
     pub fn rate(&self) -> f64 {
-        self.masked_message_length() as f64 / self.codeword_length as f64
+        self.message_length() as f64 / self.codeword_length as f64
     }
 
     fn decoding(&self) -> [f64; 3] {
         decoding_bounds(
             self.regime,
             self.rate(),
-            self.masked_message_length(),
+            self.message_length(),
             M::Target::field_size_bits(),
         )
     }
@@ -342,7 +314,7 @@ impl<M: Embedding> Config<M> {
     /// Round-by-round soundness of the in-domain queries in bits.
     pub fn rbr_queries(&self) -> f64 {
         // Query error is (1 - δ)^q in bits = -q · log2(1 - δ).
-        -(self.in_domain_samples as f64) * decoding_distance(self.regime, self.rate())
+        -(self.in_domain_samples() as f64) * decoding_distance(self.regime, self.rate())
     }
 
     /// Round-by-round soundness of the proximity-gaps fold in bits.
@@ -373,20 +345,11 @@ impl<M: Embedding> Config<M> {
         assert_eq!(vectors.len(), self.num_vectors);
         assert!(vectors.iter().all(|p| p.len() == self.vector_size));
 
-        // Sample masks in whir's canonical per-polynomial-contiguous layout:
-        // `masks[i * mask_length + c]` is polynomial `i`'s coefficient at
-        // column `c`. Downstream sites (mask_proximity discharge, code_switch
-        // fold) read masks back via this layout.
-        let mask_length = self.mask_length();
-        let num_polys = self.num_messages();
-        let masks = Buffer::<M::Source>::random(&mut prover_state.rng(), mask_length * num_polys);
-
         let matrix = {
-            let mask_buffers = [&masks];
-            let segments = [
-                ntt::PolynomialSegment::from_rows(vectors, self.interleaving_depth),
-                ntt::PolynomialSegment::from_rows(&mask_buffers, num_polys),
-            ];
+            let segments = [ntt::PolynomialSegment::from_rows(
+                vectors,
+                self.interleaving_depth,
+            )];
             let polynomials = ntt::Polynomials::from_segments(&segments);
             ntt::interleaved_rs_encode(polynomials, self.codeword_length)
         };
@@ -395,7 +358,6 @@ impl<M: Embedding> Config<M> {
         let matrix_witness = self.matrix_commit.commit(prover_state, &matrix);
 
         Witness {
-            masks,
             matrix,
             matrix_witness,
         }
@@ -522,7 +484,7 @@ impl<M: Embedding> Config<M> {
         let indices = challenge_indices(
             transcript,
             self.codeword_length,
-            self.in_domain_samples,
+            self.in_domain_samples(),
             self.deduplicate_in_domain,
         );
         let points = self.evaluation_points(&indices);
@@ -611,27 +573,38 @@ impl<M: Embedding> fmt::Display for Config<M> {
 ///
 /// Always ≥ 1 — the type carries that invariant so callers don't need to
 /// re-prove it locally.
+///
+/// # Errors
+///
+/// [`IrsParamsError::InvalidSecurityTarget`] for a negative or non-finite
+/// target, and [`IrsParamsError::RateTooHigh`] when the rate leaves no
+/// decoding distance.
 // TODO: A method with cleaner abstraction.
 #[allow(clippy::cast_sign_loss)]
 pub(crate) fn num_in_domain_queries(
     decoding_regime: DecodingRegime,
     security_target: f64,
     rate: f64,
-) -> NonZeroUsize {
+) -> Result<NonZeroUsize, IrsParamsError> {
+    // A NaN or infinite target would saturate `q` below instead of failing.
+    if !(security_target.is_finite() && security_target >= 0.0) {
+        return Err(IrsParamsError::InvalidSecurityTarget {
+            target: security_target,
+        });
+    }
     // Query error is (1 - δ)^q in bits = -q · log2(1 - δ).
     let log_one_minus_delta = decoding_distance(decoding_regime, rate);
-    // Query soundness requires a positive decoding distance (1 − δ < 1). At
-    // rate == 1 (and beyond the decoding radius generally) `1 − δ ≥ 1`, so
-    // `log_one_minus_delta ≥ 0` and the division below is by a non-positive
-    // number: `ceil() as usize` then saturates to 0 and the `NonZeroUsize` clamp
-    // silently yields q = 1 — a single query with almost no soundness. The layout
-    // guard rejects rate == 1 up front; this backstops any other caller.
-    assert!(
-        log_one_minus_delta < 0.0,
-        "rate too high for query soundness: 1 − δ ≥ 1 (log₂ = {log_one_minus_delta})",
-    );
+    // Query soundness requires a positive decoding distance (1 − δ < 1). Near
+    // rate 1 (Johnson and Capacity add 5% slack, so already below rate 1)
+    // `1 − δ ≥ 1`, so `log_one_minus_delta ≥ 0` and the division below is by a
+    // non-positive number: `ceil() as usize` then saturates to 0 and the
+    // `NonZeroUsize` clamp silently yields q = 1 — a single query with almost
+    // no soundness. Reject instead.
+    if log_one_minus_delta.is_nan() || log_one_minus_delta >= 0.0 {
+        return Err(IrsParamsError::RateTooHigh { rate });
+    }
     let q = (security_target / -log_one_minus_delta).ceil() as usize;
-    NonZeroUsize::new(q).unwrap_or(NonZeroUsize::MIN)
+    Ok(NonZeroUsize::new(q).unwrap_or(NonZeroUsize::MIN))
 }
 
 #[cfg(test)]
@@ -651,6 +624,7 @@ pub(crate) mod tests {
             ntt::NTT,
             random_vector, univariate_evaluate,
         },
+        hash::{BLAKE3, COPY},
         transcript::{codecs::U64, DomainSeparator},
     };
 
@@ -662,14 +636,51 @@ pub(crate) mod tests {
             (DecodingRegime::Capacity, 1, 42),
         ] {
             for rate in [f64::from_bits(1), f64::MIN_POSITIVE] {
-                assert_eq!(num_in_domain_queries(regime, 80.0, rate).get(), tiny_count);
+                assert_eq!(
+                    num_in_domain_queries(regime, 80.0, rate).unwrap().get(),
+                    tiny_count
+                );
             }
             assert_eq!(
-                num_in_domain_queries(regime, 80.0, 0.25).get(),
+                num_in_domain_queries(regime, 80.0, 0.25).unwrap().get(),
                 quarter_count
             );
-            assert!(std::panic::catch_unwind(|| num_in_domain_queries(regime, 80.0, 1.0)).is_err());
+            assert_eq!(
+                num_in_domain_queries(regime, 80.0, 1.0),
+                Err(IrsParamsError::RateTooHigh { rate: 1.0 })
+            );
         }
+    }
+
+    #[test]
+    fn try_new_rejects_copy_hash_for_single_leaf_tree() {
+        // A zero-length vector gives a 1-leaf tree with no node layers.
+        let result = Config::<Identity<fields::Field64>>::try_new(IrsParams {
+            security_target: 40.0,
+            decoding_regime: DecodingRegime::Johnson,
+            hash_id: COPY,
+            num_vectors: 1,
+            vector_size: 0,
+            interleaving_depth: 1,
+            rate: 0.5,
+        });
+        assert_eq!(result, Err(IrsParamsError::UnsupportedHash));
+    }
+
+    #[test]
+    fn deserialize_rejects_zero_in_domain_samples() {
+        let config = Config::<Identity<fields::Field64>>::new(IrsParams {
+            security_target: 40.0,
+            decoding_regime: DecodingRegime::Johnson,
+            hash_id: BLAKE3,
+            num_vectors: 1,
+            vector_size: 8,
+            interleaving_depth: 1,
+            rate: 0.5,
+        });
+        let mut value = serde_json::to_value(&config).unwrap();
+        value["in_domain_samples"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<Config<Identity<fields::Field64>>>(value).is_err());
     }
 
     impl<M: Embedding> Config<M> {
@@ -677,12 +688,11 @@ pub(crate) mod tests {
             embedding: M,
             num_vectors: usize,
             vector_size: usize,
-            mask_length: usize,
             interleaving_depth: usize,
         ) -> impl Strategy<Value = Self> {
             assert!(interleaving_depth != 0);
             assert!(vector_size.is_multiple_of(interleaving_depth));
-            let message_length = vector_size / interleaving_depth + mask_length;
+            let message_length = vector_size / interleaving_depth;
 
             // Compute supported NTT domains for F
             let engine = NTT.get::<M::Source>().expect("Unsupported field");
@@ -706,15 +716,12 @@ pub(crate) mod tests {
                 )
             });
 
-            (codeword_matrix, 0_usize..=10, bool::ANY).prop_map(
+            (codeword_matrix, 1_usize..=10, bool::ANY).prop_map(
                 move |(
                     (codeword_length, matrix_commit),
                     in_domain_samples,
                     deduplicate_in_domain,
                 )| {
-                    let mode = NonZeroUsize::new(mask_length).map_or(IrsMode::Standard, |n| {
-                        IrsMode::ZeroKnowledge { mask_length: n }
-                    });
                     Self {
                         embedding: Typed::new(embedding.clone()),
                         num_vectors,
@@ -723,9 +730,8 @@ pub(crate) mod tests {
                         interleaving_depth,
                         matrix_commit,
                         regime: DecodingRegime::Unique,
-                        in_domain_samples,
+                        in_domain_samples: NonZeroUsize::new(in_domain_samples).unwrap(),
                         deduplicate_in_domain,
-                        mode,
                     }
                 },
             )
@@ -763,7 +769,7 @@ pub(crate) mod tests {
         let in_domain_evals = config.open(&mut prover_state, &[&witness]);
         if config.deduplicate_in_domain {
             // Sorting is over index order, not points
-            assert!(in_domain_evals.points.len() <= config.in_domain_samples);
+            assert!(in_domain_evals.points.len() <= config.in_domain_samples());
             assert!({
                 let mut unique = in_domain_evals.points.clone();
                 unique.sort_unstable();
@@ -771,17 +777,13 @@ pub(crate) mod tests {
                 unique.len() == in_domain_evals.points.len()
             });
         } else {
-            assert_eq!(in_domain_evals.points.len(), config.in_domain_samples);
+            assert_eq!(in_domain_evals.points.len(), config.in_domain_samples());
         }
         assert_eq!(
             in_domain_evals.matrix.len(),
             in_domain_evals.points.len() * config.num_vectors * config.interleaving_depth
         );
-        // Value-correctness assertion only valid in non-ZK mode: in ZK the
-        // encoding is `Enc(f, r) = f(x) + x^ℓ · r(x)`, so opened values
-        // include the mask term. The lifecycle round-trip (open/verify
-        // agreement below) covers both modes.
-        if config.num_vectors > 0 && config.mask_length() == 0 {
+        if config.num_vectors > 0 {
             let base = config.vector_size / config.interleaving_depth;
             for (point, evals) in zip_strict(
                 &in_domain_evals.points,
@@ -824,13 +826,12 @@ pub(crate) mod tests {
             .collect::<Vec<_>>();
         let size = select(valid_sizes);
 
-        let config = (0_usize..=3, size, 1_usize..=10, 0_usize..=8).prop_flat_map(
-            |(num_vectors, size, interleaving_depth, mask_length)| {
+        let config = (0_usize..=3, size, 1_usize..=10).prop_flat_map(
+            |(num_vectors, size, interleaving_depth)| {
                 Config::arbitrary(
                     embedding.clone(),
                     num_vectors,
                     size * interleaving_depth,
-                    mask_length,
                     interleaving_depth,
                 )
             },
