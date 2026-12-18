@@ -61,7 +61,7 @@ pub struct Config<M: Embedding> {
     regime: DecodingRegime,
 
     /// The number of in-domain samples.
-    in_domain_samples: usize,
+    in_domain_samples: NonZeroUsize,
 
     /// Whether to sort and deduplicate the in-domain samples.
     ///
@@ -193,8 +193,7 @@ impl<M: Embedding> Config<M> {
             .ok_or(IrsParamsError::InvalidDimensions)?;
         let rate = message_length as f64 / codeword_length as f64;
 
-        let in_domain_samples =
-            num_in_domain_queries(decoding_regime, security_target, rate)?.get();
+        let in_domain_samples = num_in_domain_queries(decoding_regime, security_target, rate)?;
 
         Ok(Self {
             embedding: Typed::<M>::default(),
@@ -249,7 +248,7 @@ impl<M: Embedding> Config<M> {
     }
 
     pub const fn in_domain_samples(&self) -> usize {
-        self.in_domain_samples
+        self.in_domain_samples.get()
     }
 
     pub const fn deduplicate_in_domain(&self) -> bool {
@@ -258,7 +257,7 @@ impl<M: Embedding> Config<M> {
 
     #[cfg(test)]
     pub(crate) const fn set_in_domain_samples_for_test(&mut self, in_domain_samples: usize) {
-        self.in_domain_samples = in_domain_samples;
+        self.in_domain_samples = NonZeroUsize::new(in_domain_samples).unwrap();
     }
 
     pub const fn num_cols(&self) -> usize {
@@ -307,7 +306,7 @@ impl<M: Embedding> Config<M> {
     /// Round-by-round soundness of the in-domain queries in bits.
     pub fn rbr_queries(&self) -> f64 {
         // Query error is (1 - δ)^q in bits = -q · log2(1 - δ).
-        -(self.in_domain_samples as f64) * decoding_distance(self.regime, self.rate())
+        -(self.in_domain_samples() as f64) * decoding_distance(self.regime, self.rate())
     }
 
     /// Round-by-round soundness of the proximity-gaps fold in bits.
@@ -477,7 +476,7 @@ impl<M: Embedding> Config<M> {
         let indices = challenge_indices(
             transcript,
             self.codeword_length,
-            self.in_domain_samples,
+            self.in_domain_samples(),
             self.deduplicate_in_domain,
         );
         let points = self.evaluation_points(&indices);
@@ -617,6 +616,7 @@ pub(crate) mod tests {
             ntt::NTT,
             random_vector, univariate_evaluate,
         },
+        hash::BLAKE3,
         transcript::{codecs::U64, DomainSeparator},
     };
 
@@ -642,6 +642,22 @@ pub(crate) mod tests {
                 Err(IrsParamsError::RateTooHigh { rate: 1.0 })
             );
         }
+    }
+
+    #[test]
+    fn deserialize_rejects_zero_in_domain_samples() {
+        let config = Config::<Identity<fields::Field64>>::new(IrsParams {
+            security_target: 40.0,
+            decoding_regime: DecodingRegime::Johnson,
+            hash_id: BLAKE3,
+            num_vectors: 1,
+            vector_size: 8,
+            interleaving_depth: 1,
+            rate: 0.5,
+        });
+        let mut value = serde_json::to_value(&config).unwrap();
+        value["in_domain_samples"] = serde_json::json!(0);
+        assert!(serde_json::from_value::<Config<Identity<fields::Field64>>>(value).is_err());
     }
 
     impl<M: Embedding> Config<M> {
@@ -677,7 +693,7 @@ pub(crate) mod tests {
                 )
             });
 
-            (codeword_matrix, 0_usize..=10, bool::ANY).prop_map(
+            (codeword_matrix, 1_usize..=10, bool::ANY).prop_map(
                 move |(
                     (codeword_length, matrix_commit),
                     in_domain_samples,
@@ -691,7 +707,7 @@ pub(crate) mod tests {
                         interleaving_depth,
                         matrix_commit,
                         regime: DecodingRegime::Unique,
-                        in_domain_samples,
+                        in_domain_samples: NonZeroUsize::new(in_domain_samples).unwrap(),
                         deduplicate_in_domain,
                     }
                 },
@@ -730,7 +746,7 @@ pub(crate) mod tests {
         let in_domain_evals = config.open(&mut prover_state, &[&witness]);
         if config.deduplicate_in_domain {
             // Sorting is over index order, not points
-            assert!(in_domain_evals.points.len() <= config.in_domain_samples);
+            assert!(in_domain_evals.points.len() <= config.in_domain_samples());
             assert!({
                 let mut unique = in_domain_evals.points.clone();
                 unique.sort_unstable();
@@ -738,7 +754,7 @@ pub(crate) mod tests {
                 unique.len() == in_domain_evals.points.len()
             });
         } else {
-            assert_eq!(in_domain_evals.points.len(), config.in_domain_samples);
+            assert_eq!(in_domain_evals.points.len(), config.in_domain_samples());
         }
         assert_eq!(
             in_domain_evals.matrix.len(),

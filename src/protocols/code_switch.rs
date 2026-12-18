@@ -469,7 +469,7 @@ mod tests {
     use ark_std::rand::{
         distributions::Standard, prelude::Distribution, rngs::StdRng, Rng, RngCore, SeedableRng,
     };
-    use proptest::{prelude::Strategy, prop_assume, proptest, sample::select};
+    use proptest::{prelude::Strategy, proptest, sample::select};
 
     use super::*;
     #[cfg(debug_assertions)]
@@ -854,7 +854,6 @@ mod tests {
         crate::test_utils::init();
         let configs = TestConfig::arbitrary(Identity::<fields::Field64>::new());
         proptest!(|(seed: u64, config in configs)| {
-            prop_assume!(config.source.in_domain_samples() > 0);
             test_ior_identity_config(seed, &config.view());
         });
     }
