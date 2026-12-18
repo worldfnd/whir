@@ -22,11 +22,11 @@ pub fn transpose_permute(index: usize, rows: usize, cols: usize) -> usize {
 pub fn transpose<F: Sized + Copy + Send>(matrix: &mut [F], rows: usize, cols: usize) {
     let size = rows.checked_mul(cols).expect("Matrix dimensions overflow.");
     assert!(matrix.len().is_multiple_of(size));
+    if matrix.is_empty() {
+        return;
+    }
     if !rows.is_power_of_two() || !cols.is_power_of_two() {
         // Fall back to non-recursive.
-        if matrix.is_empty() {
-            return;
-        }
         let mut buffer = vec![matrix[0]; size];
         for matrix in matrix.chunks_exact_mut(size) {
             transpose_copy(
