@@ -25,7 +25,7 @@
 //!   joint_opening.rs    joint commit/prove/verify of two witnesses
 //! protocols/            sub-protocols, each with its own Config:
 //!                       sumcheck, code_switch, basecase, irs_commit,
-//!                       matrix_commit, merkle_tree, mask_proximity,
+//!                       matrix_commit, merkle_tree,
 //!                       proof_of_work; plus challenge samplers
 //! decoding.rs           Reed–Solomon decoding regimes and bounds
 //! algebra/              fields, embeddings, linear forms, NTT, vector math

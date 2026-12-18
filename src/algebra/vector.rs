@@ -9,7 +9,6 @@ use rayon::prelude::*;
 use super::embedding::{self, Embedding};
 #[cfg(feature = "parallel")]
 use crate::utils::workload_size;
-use crate::utils::zip_strict;
 
 pub fn random_vector<F: Field>(mut rng: impl Rng, length: usize) -> Vec<F>
 where
@@ -47,15 +46,6 @@ pub fn scalar_mul<F: Field>(vector: &mut [F], weight: F) {
     for value in vector.iter_mut() {
         *value *= weight;
     }
-}
-
-/// Scalar mul add into new vector.
-///
-/// Returns `r` such that `r[i] = a[i] + c · b[i]`.
-pub fn scalar_mul_add_new<F: Field>(a: &[F], c: F, b: &[F]) -> Vec<F> {
-    zip_strict(a.iter(), b.iter())
-        .map(|(a, b)| *a + c * *b)
-        .collect::<Vec<F>>()
 }
 
 pub fn scalar_mul_add<F: Field>(accumulator: &mut [F], weight: F, vector: &[F]) {
