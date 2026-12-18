@@ -34,6 +34,7 @@ impl From<IrsParamsError> for DeriveError {
             IrsParamsError::UnsupportedField => "no NTT engine for the field",
             IrsParamsError::CodewordTooLong { .. } => "codeword exceeds NTT order",
             IrsParamsError::RateTooHigh { .. } => "rate too high for query soundness",
+            IrsParamsError::UnsupportedHash => "hash engine cannot hash Merkle nodes",
         })
     }
 }

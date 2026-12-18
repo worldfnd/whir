@@ -10,7 +10,7 @@ use zerocopy::IntoBytes;
 use crate::{
     bits::Bits,
     engines::EngineId,
-    hash::{Hash, BLAKE3, ENGINES},
+    hash::{engine_supports, Hash, BLAKE3, ENGINES},
     transcript::{
         codecs::U64, DuplexSpongeInit, DuplexSpongeInterface, ProverState, VerificationResult,
         VerifierMessage, VerifierState,
@@ -34,6 +34,10 @@ pub enum PowError {
     /// (`MAX_DIFFICULTY = 60` bits, matching the grinding engine's capacity).
     #[error("required {required} bits exceeds the {max} grind cap")]
     GapExceedsGrindCap { required: Bits, max: Bits },
+    /// Grinding is needed, but the hash engine is not registered or cannot
+    /// hash the 64-byte challenge and nonce.
+    #[error("hash engine cannot hash proof-of-work inputs")]
+    UnsupportedHash,
 }
 
 /// Largest gap a single grind slot can close (in bits).
@@ -78,6 +82,8 @@ impl Config {
     ///
     /// Returns [`PowError::GapExceedsGrindCap`] if the required difficulty
     /// exceeds [`MAX_DIFFICULTY`] — the spec is too tight for any single slot.
+    /// Returns [`PowError::UnsupportedHash`] if grinding is needed and
+    /// `hash_id` cannot hash 64-byte inputs.
     pub fn grind_to(
         target: Bits,
         analytic_error: Bits,
@@ -90,10 +96,11 @@ impl Config {
                 max: Bits::new(MAX_DIFFICULTY),
             });
         }
-        Ok(Self {
-            hash_id,
-            threshold: threshold(Bits::new(gap)),
-        })
+        let threshold = threshold(Bits::new(gap));
+        if threshold != u64::MAX && !engine_supports(hash_id, 64) {
+            return Err(PowError::UnsupportedHash);
+        }
+        Ok(Self { hash_id, threshold })
     }
 
     #[cfg_attr(feature = "tracing", instrument(skip_all, fields(engine)))]
@@ -227,7 +234,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        hash::tests::hash_for_size,
+        hash::{tests::hash_for_size, COPY},
         transcript::{codecs::Empty, DomainSeparator},
     };
 
@@ -293,6 +300,16 @@ mod tests {
         let pow =
             Config::grind_to(Bits::new(128.0), Bits::new(112.060_124_805_287_83), BLAKE3).unwrap();
         assert_eq!(pow.threshold, 293_453_410_851_224);
+    }
+
+    #[test]
+    fn grind_to_rejects_hash_that_cannot_hash_pow_input() {
+        assert_eq!(
+            Config::grind_to(Bits::new(80.0), Bits::new(20.0), COPY),
+            Err(PowError::UnsupportedHash)
+        );
+        // No grinding needed: the hash is never used.
+        assert!(Config::grind_to(Bits::new(80.0), Bits::new(80.0), COPY).is_ok());
     }
 
     #[test]

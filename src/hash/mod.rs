@@ -38,6 +38,13 @@ pub static ENGINES: LazyLock<Engines<dyn HashEngine>> = LazyLock::new(|| {
     engines
 });
 
+/// Whether `hash_id` names a registered engine that hashes `size`-byte inputs.
+pub fn engine_supports(hash_id: EngineId, size: usize) -> bool {
+    ENGINES
+        .retrieve(hash_id)
+        .is_some_and(|engine| engine.supports_size(size))
+}
+
 #[derive(
     Clone,
     Copy,

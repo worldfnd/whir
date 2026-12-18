@@ -134,6 +134,9 @@ pub enum IrsParamsError {
     /// number of queries gives soundness.
     #[error("rate {rate} is too high for query soundness")]
     RateTooHigh { rate: f64 },
+    /// The hash engine is not registered or cannot hash 64-byte Merkle nodes.
+    #[error("hash engine cannot hash Merkle nodes")]
+    UnsupportedHash,
 }
 
 impl<M: Embedding> Config<M> {
@@ -191,6 +194,10 @@ impl<M: Embedding> Config<M> {
         num_cols
             .checked_mul(codeword_length)
             .ok_or(IrsParamsError::InvalidDimensions)?;
+        let matrix_commit = matrix_commit::Config::with_hash(hash_id, codeword_length, num_cols);
+        if !matrix_commit.merkle_tree.supports_hashes() {
+            return Err(IrsParamsError::UnsupportedHash);
+        }
         let rate = message_length as f64 / codeword_length as f64;
 
         let in_domain_samples = num_in_domain_queries(decoding_regime, security_target, rate)?;
@@ -201,7 +208,7 @@ impl<M: Embedding> Config<M> {
             vector_size,
             codeword_length,
             interleaving_depth,
-            matrix_commit: matrix_commit::Config::with_hash(hash_id, codeword_length, num_cols),
+            matrix_commit,
             regime: decoding_regime,
             in_domain_samples,
             deduplicate_in_domain: false,

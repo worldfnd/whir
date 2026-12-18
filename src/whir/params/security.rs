@@ -11,7 +11,10 @@ use crate::{
     },
     bits::Bits,
     decoding::decoding_distance,
-    protocols::{irs_commit::Config as Irs, proof_of_work::Config as Pow},
+    protocols::{
+        irs_commit::Config as Irs,
+        proof_of_work::{Config as Pow, PowError},
+    },
 };
 type Target<M> = Irs<Identity<<M as Embedding>::Target>>;
 
@@ -168,7 +171,10 @@ pub(super) fn grind_to_at(spec: &Params, analytic: Bits, label: &'static str) ->
         require(analytic >= target, label)?;
         return Ok(Pow::none());
     }
-    let pow = Pow::grind_to(target, analytic, spec.hash).map_err(|_| DeriveError(label))?;
+    let pow = Pow::grind_to(target, analytic, spec.hash).map_err(|error| match error {
+        PowError::GapExceedsGrindCap { .. } => DeriveError(label),
+        PowError::UnsupportedHash => DeriveError("hash engine cannot hash proof-of-work inputs"),
+    })?;
     require(pow.difficulty() <= Bits::new(f64::from(spec.pow)), label)?;
     Ok(pow)
 }
