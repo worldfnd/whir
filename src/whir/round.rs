@@ -178,13 +178,8 @@ where
     Standard: Distribution<M::Target>,
     H: DuplexSpongeInterface<U = u8>,
 {
-    assert_eq!(
-        forms.len(),
-        evaluations.len(),
-        "linear_forms.len() != evaluations.len()"
-    );
-    assert!(!forms.is_empty(), "whir requires ≥ 1 linear form");
-    assert!(forms.iter().all(|form| form.size() <= config.params().size));
+    crate::verify!(!forms.is_empty() && forms.len() == evaluations.len());
+    crate::verify!(forms.iter().all(|form| form.size() <= config.params().size));
     vs.public_message(&Claims { forms, evaluations });
     let claim_weights = geometric_sequence(M::Target::ONE, vs.verifier_message(), forms.len());
     let sum = evaluations
@@ -219,7 +214,7 @@ where
             })
         }
         (None, None, None, None) => None,
-        _ => panic!("joint mask commitment does not match the configuration"),
+        _ => return Err(spongefish::VerificationError),
     };
     let mut state = VerifierRoundState {
         irs: commitment.irs,

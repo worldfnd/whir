@@ -227,6 +227,42 @@ fn roundtrip_standard_basecase_only() {
 }
 
 #[test]
+fn roundtrip_standard_zero_witness() {
+    // A zero witness folds to a zero final vector, so its evaluation at the
+    // final point is zero and the final opening must not divide by it.
+    for size in [1 << 3, 1 << 12] {
+        let config =
+            ProtocolConfig::<SmallEmbed>::derive(small_params(Mode::Standard, size)).unwrap();
+        let mut rng = StdRng::seed_from_u64(20);
+        let form = MultilinearExtension {
+            point: random_vector::<SmallF>(&mut rng, size.trailing_zeros() as usize),
+        };
+        let forms: [&dyn LinearForm<SmallF>; 1] = [&form];
+        let values = [SmallF::ZERO];
+
+        let ds = make_ds("roundtrip_standard_zero_witness");
+        let mut ps = ProverState::new_std(&ds);
+        let committed = config.commit(&mut ps, Buffer::from(vec![SmallF::ZERO; size]));
+        config.prove(&mut ps, committed, &forms, &values);
+        let proof = ps.proof();
+
+        let mut vs = VerifierState::new_std(&ds, &proof);
+        let commitment = config.receive_commitment(&mut vs).unwrap();
+        config.verify(&mut vs, commitment, &forms, &values).unwrap();
+        vs.check_eof().unwrap();
+
+        // The proof for a zero witness does not verify a non-zero claim.
+        let false_values = [SmallF::ONE];
+        assert_verify_rejected(|| {
+            let mut vs = VerifierState::new_std(&ds, &proof);
+            let commitment = config.receive_commitment(&mut vs)?;
+            config.verify(&mut vs, commitment, &forms, &false_values)?;
+            vs.check_eof()
+        });
+    }
+}
+
+#[test]
 fn roundtrip_multiple_claims_zk() {
     let config =
         ProtocolConfig::<SmallEmbed>::derive(small_params(Mode::ZeroKnowledge, 1 << 12)).unwrap();

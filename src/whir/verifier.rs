@@ -1,6 +1,6 @@
 //! WHIR verifier: replay joint-mask rounds, then check the final opening.
 
-use ark_ff::{Field, Zero};
+use ark_ff::Field;
 use ark_std::rand::{distributions::Standard, prelude::Distribution};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -36,9 +36,11 @@ pub struct FinalClaim<F: ark_ff::Field> {
     /// Sumcheck challenges for the original witness dimensions, excluding leading
     /// padding coordinates. Length = log2(vector_size).
     pub evaluation_point: Vec<F>,
-    /// Product of round combination factors and leading zero-padding weights.
+    /// Product of the final vector evaluation `v(r)`, round combination factors
+    /// and leading zero-padding weights.
     pub initial_claim_scale: F,
-    /// `opening.linear_form_evaluation − Σ_c constraint_contributions`.
+    /// `opening.linear_form_evaluation − v(r) · Σ_c constraint_contributions`, where
+    /// `opening.linear_form_evaluation` is the final sumcheck sum `v(r) · w(r)`.
     /// The portion of the protocol sum attributable to the input linear forms.
     pub linear_forms_contribution: F,
     /// Fiat-Shamir RLC coefficients for each input form.
@@ -92,10 +94,10 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
             let (message, mut sum) = self.receive_final_claim(vs, &state)?;
             let point = basecase.sumcheck().verify(vs, &mut sum)?.round_challenges;
             let value = multilinear_extend(&message, &point);
-            verify!(!value.is_zero());
             Opening {
                 evaluation_points: point,
-                linear_form_evaluation: sum / value,
+                linear_form_evaluation: sum,
+                vector_evaluation: value,
             }
         } else {
             assert!(state.masks.is_none());

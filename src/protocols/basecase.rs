@@ -19,7 +19,9 @@ use crate::{
 #[must_use]
 pub struct Opening<F: Field> {
     pub evaluation_points: Vec<F>,
+    /// `vector_evaluation · l(r)`, checked multiplicatively so zero vectors verify.
     pub linear_form_evaluation: F,
+    pub vector_evaluation: F,
 }
 
 #[must_use]
@@ -85,6 +87,7 @@ impl<'a, F: Field> Config<'a, F> {
             return Opening {
                 evaluation_points: Vec::new(),
                 linear_form_evaluation: F::ZERO,
+                vector_evaluation: F::ONE,
             };
         }
 
@@ -102,18 +105,10 @@ impl<'a, F: Field> Config<'a, F> {
             &mut sum,
             &[],
         );
-        let point = opening.round_challenges;
-
-        // Negligible event over a challenge-sized field; without it the verifier
-        // cannot derive `l(r) = sum / vector_mle(r)`.
-        assert!(
-            !vector.to_slice().first().expect("Proof failed").is_zero(),
-            "Proof failed"
-        );
-
         Opening {
-            evaluation_points: point,
-            linear_form_evaluation: *covector.to_slice().first().expect("Proof failed"),
+            evaluation_points: opening.round_challenges,
+            linear_form_evaluation: sum,
+            vector_evaluation: vector.to_slice()[0],
         }
     }
 
@@ -135,6 +130,7 @@ impl<'a, F: Field> Config<'a, F> {
             return Ok(Opening {
                 evaluation_points: Vec::new(),
                 linear_form_evaluation: F::ZERO,
+                vector_evaluation: F::ONE,
             });
         }
 
@@ -153,14 +149,10 @@ impl<'a, F: Field> Config<'a, F> {
             .verify(verifier_state, &mut sum)?
             .round_challenges;
 
-        // l(r) = sum / vector_mle(r), where l is the implicit linear form.
-        let mle = multilinear_extend(&vector, &point);
-        verify!(!mle.is_zero());
-        let linear_mle = sum / mle;
-
         Ok(Opening {
+            vector_evaluation: multilinear_extend(&vector, &point),
             evaluation_points: point,
-            linear_form_evaluation: linear_mle,
+            linear_form_evaluation: sum,
         })
     }
 }
@@ -208,7 +200,8 @@ mod tests {
             sum,
         );
         assert_eq!(
-            multilinear_extend(covector.to_slice(), &prover_result.evaluation_points),
+            multilinear_extend(covector.to_slice(), &prover_result.evaluation_points)
+                * prover_result.vector_evaluation,
             prover_result.linear_form_evaluation
         );
         let proof = prover_state.proof();

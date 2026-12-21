@@ -226,12 +226,14 @@ impl<F: Field + Encoding> Kernel<'_, F> {
             .chain(&opening.evaluation_points)
             .copied()
             .collect();
-        let contribution = opening.linear_form_evaluation - self.query_contribution(&point);
+        let contribution = opening.linear_form_evaluation
+            - opening.vector_evaluation * self.query_contribution(&point);
         let dimensions = original_size.trailing_zeros() as usize;
         let (padding, evaluation_point) = point.split_at(point.len() - dimensions);
         FinalClaim {
             evaluation_point: evaluation_point.to_vec(),
-            initial_claim_scale: self.initial_scale
+            initial_claim_scale: opening.vector_evaluation
+                * self.initial_scale
                 * padding.iter().map(|&r| F::ONE - r).product::<F>(),
             linear_forms_contribution: contribution,
             rlc_coefficients: self.claim_weights,

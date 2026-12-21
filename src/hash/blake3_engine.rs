@@ -87,10 +87,11 @@ impl HashEngine for Blake3 {
 
 fn hash_many(platform: Platform, size: usize, inputs: &[u8], output: &mut [Hash]) {
     if !size.is_multiple_of(BLOCK_LEN) || size > CHUNK_LEN {
-        // Fall back to slow path
-        use super::DigestEngine;
-        let fallback = DigestEngine::<blake3::Hasher>::from_name("blake3");
-        fallback.hash_many(size, inputs, output);
+        assert_eq!(inputs.len(), size * output.len());
+        for (input, out) in inputs.chunks_exact(size).zip(output.iter_mut()) {
+            *out = Hash(*blake3::hash(input).as_bytes());
+        }
+        HASH_COUNTER.add(output.len());
         return;
     }
     assert_eq!(
@@ -161,7 +162,7 @@ fn hash_many_const<const N: usize>(platform: Platform, inputs: &[u8], output: &m
 
 #[cfg(test)]
 mod tests {
-    use super::{super::DigestEngine, *};
+    use super::*;
     use crate::{engines::Engine as _, hash::HashEngine};
 
     #[test]
@@ -172,17 +173,17 @@ mod tests {
     #[test]
     fn test_eq_digest() {
         let our_engine = Blake3::detect();
-        let their_engine = DigestEngine::<blake3::Hasher>::from_name("blake3");
 
         for n in 0..=16 {
             let size = n * BLOCK_LEN;
             for count in 0..=16 {
                 let input: Vec<u8> = (0..size * count).map(|i| i as u8).collect();
                 let mut ours = vec![Hash::default(); count];
-                let mut theirs = vec![Hash::default(); count];
+                let theirs: Vec<_> = (0..count)
+                    .map(|i| Hash(*blake3::hash(&input[i * size..][..size]).as_bytes()))
+                    .collect();
 
                 our_engine.hash_many(size, &input, &mut ours);
-                their_engine.hash_many(size, &input, &mut theirs);
 
                 assert_eq!(ours, theirs);
             }
