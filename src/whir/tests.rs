@@ -250,6 +250,15 @@ fn roundtrip_standard_zero_witness() {
         let commitment = config.receive_commitment(&mut vs).unwrap();
         config.verify(&mut vs, commitment, &forms, &values).unwrap();
         vs.check_eof().unwrap();
+
+        // The proof for a zero witness does not verify a non-zero claim.
+        let false_values = [SmallF::ONE];
+        assert_verify_rejected(|| {
+            let mut vs = VerifierState::new_std(&ds, &proof);
+            let commitment = config.receive_commitment(&mut vs)?;
+            config.verify(&mut vs, commitment, &forms, &false_values)?;
+            vs.check_eof()
+        });
     }
 }
 
