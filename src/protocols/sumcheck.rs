@@ -264,7 +264,7 @@ impl<F: Field> Config<F> {
             univariate.clear();
             univariate.resize(polynomial_len, F::ZERO);
             let sum_multiple =
-                F::BasePrimeField::from(1 << self.num_rounds.saturating_sub(round + 1));
+                F::BasePrimeField::from(1u64 << self.num_rounds.saturating_sub(round + 1));
             for (u, m) in univariate.iter_mut().zip(mask.iter()) {
                 *u = m.mul_by_base_prime_field(&sum_multiple);
             }
@@ -333,7 +333,8 @@ impl<F: Field> Config<F> {
                 if self.num_rounds == 0 {
                     return (F::ZERO, F::ONE);
                 }
-                let sum_multiple = F::BasePrimeField::from(1 << self.num_rounds.saturating_sub(1));
+                let sum_multiple =
+                    F::BasePrimeField::from(1u64 << self.num_rounds.saturating_sub(1));
                 let mask_sum = masks
                     .chunks_exact(mask_length.get())
                     .map(eval_01)
