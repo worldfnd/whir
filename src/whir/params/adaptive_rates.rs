@@ -44,6 +44,7 @@ pub(super) fn plan_adaptive_rates<M: Embedding + Default>(
         finals: HashMap::new(),
         path: Vec::new(),
         frontier: Vec::new(),
+        seen: HashMap::new(),
     };
     planner.visit::<M>(spec.rate, [0.0; 2], 0);
     pick_knee(planner.frontier, weight).ok_or(DeriveError(
@@ -58,12 +59,19 @@ struct Planner<'a> {
     finals: HashMap<(u32, usize), Option<FinalCosts>>,
     path: Vec<u32>,
     frontier: Vec<(Vec<u32>, Cost)>,
+    seen: HashMap<(usize, u32, usize), Vec<Cost>>,
 }
 
 impl Planner<'_> {
     fn visit<M: Embedding + Default>(&mut self, rate: u32, cost: Cost, masks: usize) {
         let add = |a: Cost, b: Cost| [a[0] + b[0], a[1] + b[1]];
         let index = self.path.len();
+        // An earlier prefix reached this state at no greater cost; its completions dominate ours.
+        let seen = self.seen.entry((index, rate, masks)).or_default();
+        if seen.iter().any(|s| s[0] <= cost[0] && s[1] <= cost[1]) {
+            return;
+        }
+        seen.push(cost);
         let source = RoundContext {
             rate,
             ..self.layout[index]

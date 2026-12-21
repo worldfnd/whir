@@ -75,6 +75,10 @@ impl Config {
     }
 
     pub const fn num_nodes(&self) -> usize {
+        assert!(
+            self.layers.len() < usize::BITS as usize - 1,
+            "Merkle tree too deep"
+        );
         (1 << (self.layers.len() + 1)) - 1
     }
 
@@ -101,6 +105,9 @@ impl Config {
 
         // Allocate nodes and fill with leaf layer. This implicitly pads the first layer.
         let mut nodes = leaves;
+        nodes
+            .try_reserve_exact(self.num_nodes().saturating_sub(nodes.len()))
+            .expect("Merkle tree too large");
         nodes.resize(self.num_nodes(), Hash::default());
         let (mut previous, mut remaining) = nodes.split_at_mut(1 << self.layers.len());
 
@@ -260,7 +267,7 @@ impl Witness {
 }
 
 pub const fn layers_for_size(size: usize) -> usize {
-    size.next_power_of_two().ilog2() as usize
+    (usize::BITS - size.saturating_sub(1).leading_zeros()) as usize
 }
 
 #[cfg(not(feature = "parallel"))]

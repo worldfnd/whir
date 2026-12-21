@@ -33,7 +33,18 @@ pub struct SumcheckOpening<F: Field> {
 /// hide it. Lemma 6.4 itself only requires `ℓ_zk ≥ 2`; the `3` floor is a
 /// WHIR design choice tied to the degree-2 round polynomial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "usize")]
 pub struct SumcheckMaskLen(usize);
+
+impl TryFrom<usize> for SumcheckMaskLen {
+    type Error = &'static str;
+
+    fn try_from(n: usize) -> Result<Self, Self::Error> {
+        (n >= Self::MIN)
+            .then_some(Self(n))
+            .ok_or("sumcheck mask length below minimum")
+    }
+}
 
 impl SumcheckMaskLen {
     pub const MIN: usize = 3;
@@ -810,6 +821,31 @@ mod tests {
                 },
             ),
         );
+    }
+
+    #[test]
+    fn deserialize_rejects_short_mask_length() {
+        for n in 0..SumcheckMaskLen::MIN {
+            assert!(serde_json::from_str::<SumcheckMaskLen>(&n.to_string()).is_err());
+
+            let mut cbor = Vec::new();
+            ciborium::into_writer(&n, &mut cbor).unwrap();
+            assert!(ciborium::from_reader::<SumcheckMaskLen, _>(cbor.as_slice()).is_err());
+        }
+
+        let config = Config::<Field64>::new(
+            2,
+            proof_of_work::Config::none(),
+            1,
+            SumcheckMode::ZeroKnowledge {
+                mask_length: SumcheckMaskLen::new(SumcheckMaskLen::MIN),
+            },
+        );
+        crate::test_utils::test_serde(&config);
+
+        let mut value = serde_json::to_value(&config).unwrap();
+        value["mode"]["ZeroKnowledge"]["mask_length"] = serde_json::json!(2);
+        assert!(serde_json::from_value::<Config<Field64>>(value).is_err());
     }
 
     #[test]
