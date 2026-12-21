@@ -36,9 +36,11 @@ pub struct FinalClaim<F: ark_ff::Field> {
     /// Sumcheck challenges for the original witness dimensions, excluding leading
     /// padding coordinates. Length = log2(vector_size).
     pub evaluation_point: Vec<F>,
-    /// Product of round combination factors and leading zero-padding weights.
+    /// Product of the final vector evaluation `v(r)`, round combination factors
+    /// and leading zero-padding weights.
     pub initial_claim_scale: F,
-    /// `opening.linear_form_evaluation − Σ_c constraint_contributions`.
+    /// `opening.linear_form_evaluation − v(r) · Σ_c constraint_contributions`, where
+    /// `opening.linear_form_evaluation` is the final sumcheck sum `v(r) · w(r)`.
     /// The portion of the protocol sum attributable to the input linear forms.
     pub linear_forms_contribution: F,
     /// Fiat-Shamir RLC coefficients for each input form.
