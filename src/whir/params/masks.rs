@@ -44,7 +44,8 @@ impl WitnessMaskConfig {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(bound = "")]
 pub struct JointMaskConfig<F: Field> {
     pub commit: IrsConfig<Identity<F>>,
     pub sumcheck_masks: Vec<Range<usize>>,

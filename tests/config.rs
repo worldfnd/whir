@@ -33,8 +33,8 @@ fn rejects_malformed_requests_and_embedding_changes() {
     })
     .unwrap();
     let original = serde_json::to_value(&config).unwrap();
-    assert_eq!(original.as_object().unwrap().len(), 2);
-    assert_eq!(original["params"]["mode"], json!("Standard"));
+    assert_eq!(original.as_object().unwrap().len(), 4);
+    assert_eq!(original["request"]["params"]["mode"], json!("Standard"));
     assert!(
         serde_json::from_value::<ProtocolConfig<Identity<Field64_3>>>(original.clone()).is_err()
     );
@@ -46,14 +46,15 @@ fn rejects_malformed_requests_and_embedding_changes() {
         "first_round",
         "tail_rounds",
         "basecase",
-        "joint_masks",
-        "first",
         "targets",
     ] {
         let mut input = original.clone();
         input[field] = Value::Null;
         rejects(&input);
     }
+    let mut input = original.clone();
+    input["targets"].as_array_mut().unwrap().pop();
+    rejects(&input);
     for (pointer, invalid) in [
         ("/embedding", Value::Null),
         ("/params/mode", Value::Null),
@@ -71,19 +72,19 @@ fn rejects_malformed_requests_and_embedding_changes() {
         ("/params/hash", json!([])),
     ] {
         let mut input = original.clone();
-        *input.pointer_mut(pointer).unwrap() = invalid;
+        *input.pointer_mut(&format!("/request{pointer}")).unwrap() = invalid;
         rejects(&input);
     }
     for regime in ["Unique", "Capacity"] {
         let mut input = original.clone();
-        input["params"]["mode"] = json!(Mode::ZeroKnowledge);
-        input["params"]["regime"] = json!(regime);
+        input["request"]["params"]["mode"] = json!(Mode::ZeroKnowledge);
+        input["request"]["params"]["regime"] = json!(regime);
         rejects(&input);
     }
     let mut input = original;
-    input["params"]["size"] = json!(1usize << (usize::BITS - 1));
-    input["params"]["rate"] = json!(1);
-    input["params"]["folds"] = json!([usize::BITS - 2, 1]);
-    input["params"]["schedule"] = json!({"Capped": 1});
+    input["request"]["params"]["size"] = json!(1usize << (usize::BITS - 1));
+    input["request"]["params"]["rate"] = json!(1);
+    input["request"]["params"]["folds"] = json!([usize::BITS - 2, 1]);
+    input["request"]["params"]["schedule"] = json!({"Capped": 1});
     rejects(&input);
 }
