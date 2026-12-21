@@ -2,7 +2,6 @@
 
 use std::mem::take;
 
-use ark_ff::Zero;
 use ark_std::rand::{distributions::Standard, prelude::Distribution};
 #[cfg(feature = "tracing")]
 use tracing::instrument;
@@ -70,17 +69,13 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         let basecase = self.basecase();
         let suffix = if self.params().mode.is_zk() {
             self.blind_final_claim(ps, &mut state);
-            let (value, opening) = basecase.sumcheck().prove(
+            let (_, opening) = basecase.sumcheck().prove(
                 ps,
                 &Identity::new(),
                 state.message,
                 &mut state.covector,
                 &mut state.sum,
                 &[],
-            );
-            assert!(
-                !value.to_slice()[0].is_zero(),
-                "final witness evaluation is zero"
             );
             opening.round_challenges
         } else {

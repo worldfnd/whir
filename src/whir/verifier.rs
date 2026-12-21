@@ -1,6 +1,6 @@
 //! WHIR verifier: replay joint-mask rounds, then check the final opening.
 
-use ark_ff::{Field, Zero};
+use ark_ff::Field;
 use ark_std::rand::{distributions::Standard, prelude::Distribution};
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
@@ -92,10 +92,10 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
             let (message, mut sum) = self.receive_final_claim(vs, &state)?;
             let point = basecase.sumcheck().verify(vs, &mut sum)?.round_challenges;
             let value = multilinear_extend(&message, &point);
-            verify!(!value.is_zero());
             Opening {
                 evaluation_points: point,
-                linear_form_evaluation: sum / value,
+                linear_form_evaluation: sum,
+                vector_evaluation: value,
             }
         } else {
             assert!(state.masks.is_none());
