@@ -25,7 +25,7 @@ use crate::{
 
 /// Prover handle from [`ProtocolConfig::commit`]; consumed by `prove`.
 #[must_use]
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CommittedWitness<M: Embedding> {
     pub(crate) state: CommittedState<M>,
     pub(crate) joint_masks: Option<JointMaskWitness<M::Target>>,
