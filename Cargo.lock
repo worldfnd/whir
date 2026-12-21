@@ -1157,6 +1157,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "provekit-whir"
+version = "0.3.0"
+dependencies = [
+ "ark-ff",
+ "ark-serialize",
+ "ark-std",
+ "arrayvec",
+ "blake3",
+ "ciborium",
+ "clap",
+ "codspeed-divan-compat",
+ "const-oid",
+ "derive-where",
+ "digest 0.10.7",
+ "hex",
+ "hex-literal",
+ "num-bigint",
+ "ordered-float",
+ "proptest",
+ "rand 0.8.5",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sha3",
+ "spongefish",
+ "static_assertions",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+ "zerocopy",
+ "zeroize",
+]
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1874,41 +1909,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
 dependencies = [
  "unicode-ident",
-]
-
-[[package]]
-name = "whir"
-version = "0.1.0"
-dependencies = [
- "ark-ff",
- "ark-serialize",
- "ark-std",
- "arrayvec",
- "blake3",
- "ciborium",
- "clap",
- "codspeed-divan-compat",
- "const-oid",
- "derive-where",
- "digest 0.10.7",
- "hex",
- "hex-literal",
- "num-bigint",
- "ordered-float",
- "proptest",
- "rand 0.8.5",
- "rayon",
- "serde",
- "serde_json",
- "sha2",
- "sha3",
- "spongefish",
- "static_assertions",
- "thiserror",
- "tracing",
- "tracing-subscriber",
- "zerocopy",
- "zeroize",
 ]
 
 [[package]]

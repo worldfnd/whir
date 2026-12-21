@@ -1,10 +1,16 @@
 [package]
-name = "whir"
-version = "0.1.0"
+name = "provekit-whir"
+version = "0.3.0"
 edition = "2021"
+description = "An implementation of the WHIR polynomial commitment scheme"
+license = "MIT"
+repository = "https://github.com/worldfnd/whir"
 
 default-run = "main"
 rust-version = "1.88"
+
+[lib]
+name = "whir"
 
 [lints.clippy]
 # all lints that are on by default (correctness, suspicious, style, complexity, perf)

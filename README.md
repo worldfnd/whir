@@ -33,15 +33,11 @@ Parameters and soundness bounds follow the [ProveKit whitepaper](https://github.
 
 ## Install
 
-Releases are published on crates.io as [`provekit-whir`](https://crates.io/crates/provekit-whir). The next release will carry the API this README documents; until then, depend on `main`. Use one of:
+Releases are published on crates.io as [`provekit-whir`](https://crates.io/crates/provekit-whir); the library name stays `whir`:
 
 ```toml
 [dependencies]
-# Latest release
-whir = { package = "provekit-whir", version = "0.2" }
-
-# Current main (the API this README documents)
-whir = { git = "https://github.com/worldfnd/whir" }
+whir = { package = "provekit-whir", version = "0.3" }
 ```
 
 Cargo features:
