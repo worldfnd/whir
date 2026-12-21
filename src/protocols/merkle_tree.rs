@@ -75,7 +75,10 @@ impl Config {
     }
 
     pub const fn num_nodes(&self) -> usize {
-        assert!(self.layers.len() < usize::BITS as usize - 1, "Merkle tree too deep");
+        assert!(
+            self.layers.len() < usize::BITS as usize - 1,
+            "Merkle tree too deep"
+        );
         (1 << (self.layers.len() + 1)) - 1
     }
 
