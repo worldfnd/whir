@@ -824,6 +824,31 @@ mod tests {
     }
 
     #[test]
+    fn deserialize_rejects_short_mask_length() {
+        for n in 0..SumcheckMaskLen::MIN {
+            assert!(serde_json::from_str::<SumcheckMaskLen>(&n.to_string()).is_err());
+
+            let mut cbor = Vec::new();
+            ciborium::into_writer(&n, &mut cbor).unwrap();
+            assert!(ciborium::from_reader::<SumcheckMaskLen, _>(cbor.as_slice()).is_err());
+        }
+
+        let config = Config::<Field64>::new(
+            2,
+            proof_of_work::Config::none(),
+            1,
+            SumcheckMode::ZeroKnowledge {
+                mask_length: SumcheckMaskLen::new(SumcheckMaskLen::MIN),
+            },
+        );
+        crate::test_utils::test_serde(&config);
+
+        let mut value = serde_json::to_value(&config).unwrap();
+        value["mode"]["ZeroKnowledge"]["mask_length"] = serde_json::json!(2);
+        assert!(serde_json::from_value::<Config<Field64>>(value).is_err());
+    }
+
+    #[test]
     fn test_field64_1() {
         test::<fields::Field64>();
     }
