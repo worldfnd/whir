@@ -33,7 +33,18 @@ pub struct SumcheckOpening<F: Field> {
 /// hide it. Lemma 6.4 itself only requires `ℓ_zk ≥ 2`; the `3` floor is a
 /// WHIR design choice tied to the degree-2 round polynomial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "usize")]
 pub struct SumcheckMaskLen(usize);
+
+impl TryFrom<usize> for SumcheckMaskLen {
+    type Error = &'static str;
+
+    fn try_from(n: usize) -> Result<Self, Self::Error> {
+        (n >= Self::MIN)
+            .then_some(Self(n))
+            .ok_or("sumcheck mask length below minimum")
+    }
+}
 
 impl SumcheckMaskLen {
     pub const MIN: usize = 3;
