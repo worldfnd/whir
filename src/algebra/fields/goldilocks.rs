@@ -25,6 +25,14 @@ pub const MODULUS: u64 = 0xffff_ffff_0000_0001;
 /// `EPSILON = 2^32 - 1 = 2^64 - p` (so `2^64 ≡ EPSILON (mod p)`).
 pub const EPSILON: u64 = 0xffff_ffff;
 
+const GENERATOR: Goldilocks = Goldilocks(7);
+const TWO_ADICITY: u32 = 32;
+// primitive 2^32 root
+const TWO_ADIC_ROOT: Goldilocks = Goldilocks(reduce_u128_to_u64(const_pow(
+    GENERATOR.0,
+    (MODULUS - 1) >> TWO_ADICITY,
+)));
+
 /// Representation-parameterized Goldilocks prime field element (`p = 2^64 - 2^32 + 1`).
 ///
 /// - `Goldilocks<u64>`: non-canonical `[0, 2^64)` storage form; boundaries
@@ -56,7 +64,7 @@ pub struct Acc {
 
 /// Backing representation of a [`Goldilocks`] element: how to bring it down to
 /// non-canonical 64-bit storage form (`[0, 2^64)`).
-pub trait GoldilocksReduce {
+pub trait GoldilocksReduce: Copy {
     /// Reduce into non-canonical 64-bit storage form `Goldilocks<u64>` (`[0, 2^64)`).
     fn reduce_u64(self) -> Goldilocks<u64>;
 }
@@ -69,24 +77,9 @@ impl GoldilocksReduce for u64 {
 }
 
 impl GoldilocksReduce for u128 {
-    /// Multiplication-free reduction of any `u128` into non-canonical `[0, 2^64)`.
     #[inline]
     fn reduce_u64(self) -> Goldilocks<u64> {
-        // Splits `x = lo + hi_lo * 2^64 + hi_hi * 2^96` and applies:
-        // - `2^96 ≡ -1 (mod p)` → `t0 = lo - hi_hi` (borrow prob < 2^-33)
-        // - `2^64 ≡ 2^32 - 1 (mod p)` → `t1 = (hi_lo << 32) - hi_lo` (shift + sub, no mul)
-        //
-        // NOTES:
-        // - reduce_delayed gets compiled to the wrong instructions on WASM that why we fallback to direct reduction
-        // - for a small set of values reduce_direct and reduce_delayed have different non-canonical representation
-        #[cfg(target_arch = "wasm32")]
-        {
-            Goldilocks(reduce_direct(self))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Goldilocks(reduce_delayed(self))
-        }
+        Goldilocks(reduce_u128_to_u64(self))
     }
 }
 
@@ -105,6 +98,26 @@ impl GoldilocksReduce for Acc {
 #[inline]
 #[cold]
 const fn cold_path() {}
+
+/// Multiplication-free reduction of any `u128` into non-canonical `[0, 2^64)`.
+#[inline]
+const fn reduce_u128_to_u64(x: u128) -> u64 {
+    // Splits `x = lo + hi_lo * 2^64 + hi_hi * 2^96` and applies:
+    // - `2^96 ≡ -1 (mod p)` → `t0 = lo - hi_hi` (borrow prob < 2^-33)
+    // - `2^64 ≡ 2^32 - 1 (mod p)` → `t1 = (hi_lo << 32) - hi_lo` (shift + sub, no mul)
+    //
+    // NOTES:
+    // - reduce_delayed gets compiled to the wrong instructions on WASM that why we fallback to direct reduction
+    // - for a small set of values reduce_direct and reduce_delayed have different non-canonical representation
+    #[cfg(target_arch = "wasm32")]
+    {
+        reduce_direct(x)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        reduce_delayed(x)
+    }
+}
 
 #[inline]
 // Delay the sub and add of respectively the borrow and carry
@@ -147,6 +160,32 @@ const fn reduce_direct(x: u128) -> u64 {
     }
 }
 
+/// 64x64 -> 128-bit widening multiplication.
+#[inline]
+const fn widening_mul(a: u64, b: u64) -> u128 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        widening_mul_manual(a, b)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        a as u128 * b as u128
+    }
+}
+
+/// 64-bit squaring -> 128-bit.
+#[inline]
+const fn widening_square(a: u64) -> u128 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        widening_square_manual(a)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        a as u128 * a as u128
+    }
+}
+
 /// Manual 64x64 -> 128-bit widening multiplication for `wasm32` (avoids `__multi3`).
 #[inline]
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
@@ -183,6 +222,22 @@ const fn widening_square_manual(a: u64) -> u128 {
     (prod_lo as u128) | ((prod_hi as u128) << 64)
 }
 
+/// `base^n` as an unreduced product, by square-and-multiply. Variable time in `n`.
+///
+/// Works on raw integers because trait methods can't be called in `const` contexts.
+#[inline]
+const fn const_pow(mut base: u64, mut n: u64) -> u128 {
+    let mut acc = 1;
+    while n > 0 {
+        if n & 1 == 1 {
+            acc = widening_mul(reduce_u128_to_u64(acc), base);
+        }
+        base = reduce_u128_to_u64(widening_square(base));
+        n >>= 1;
+    }
+    acc
+}
+
 impl<T: GoldilocksReduce> Goldilocks<T> {
     /// Wrap a backing value (a `u64` may be non-canonical in `[0, 2^64)`).
     #[inline]
@@ -211,29 +266,21 @@ impl<T: GoldilocksReduce> Goldilocks<T> {
     /// for up to two `u64` additions before a single reduction.
     #[inline]
     pub fn mul_wide<U: GoldilocksReduce>(self, rhs: Goldilocks<U>) -> Goldilocks<u128> {
-        let (a, b) = (self.reduce_u64().0, rhs.reduce_u64().0);
-        #[cfg(target_arch = "wasm32")]
-        {
-            Goldilocks(widening_mul_manual(a, b))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Goldilocks(u128::from(a) * u128::from(b))
-        }
+        Goldilocks(widening_mul(self.reduce_u64().0, rhs.reduce_u64().0))
     }
 
     /// Widening square into an unreduced `Goldilocks<u128>`.
     #[inline]
     pub fn square_wide(self) -> Goldilocks<u128> {
-        let a = self.reduce_u64().0;
-        #[cfg(target_arch = "wasm32")]
-        {
-            Goldilocks(widening_square_manual(a))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Goldilocks(u128::from(a) * u128::from(a))
-        }
+        Goldilocks(widening_square(self.reduce_u64().0))
+    }
+
+    pub fn root() {}
+
+    /// Exponentiation by square-and-multiply. Variable time in `n`.
+    #[inline]
+    pub fn pow(&self, n: u64) -> Goldilocks<u128> {
+        Goldilocks(const_pow(self.reduce_u64().0, n))
     }
 
     /// `self^(2^n)` for `n >= 1`
@@ -465,6 +512,25 @@ mod tests {
                     aa * ab + ab
                 );
             }
+        }
+    }
+
+    /// Reference multiplication: integer product, then `% MODULUS`.
+    fn mul_mod(a: u64, b: u64) -> u64 {
+        (u128::from(a) * u128::from(b) % u128::from(MODULUS)) as u64
+    }
+
+    #[test]
+    fn pow_matches_repeated_multiplication() {
+        for &a_raw in &EDGES {
+            let a = Goldilocks::new(a_raw);
+            let mut expected = 1;
+            for n in 0..100 {
+                assert_eq!(a.pow(n).reduce_fully(), expected, "{a_raw}^{n}");
+                expected = mul_mod(expected, a_raw);
+            }
+            // Exponents too large to multiply out: `a^p = a` (Fermat).
+            assert_eq!(a.pow(MODULUS).reduce_u64(), a);
         }
     }
 
