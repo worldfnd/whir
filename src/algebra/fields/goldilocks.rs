@@ -9,10 +9,15 @@
 //!   for comparison, hashing, or serialization.
 mod ark_compat;
 
-use core::ops::{Add, AddAssign, Mul, Sub};
+use core::{
+    fmt::{self, Debug, Formatter},
+    hash::{Hash, Hasher},
+    ops::{Add, AddAssign, Mul, Neg, Sub},
+};
 
 // Reexport ark compat
 pub use ark_compat::Field64;
+use zeroize::Zeroize;
 
 /// Goldilocks prime modulus `p = 2^64 - 2^32 + 1`.
 pub const MODULUS: u64 = 0xffff_ffff_0000_0001;
@@ -34,7 +39,7 @@ pub const EPSILON: u64 = 0xffff_ffff;
 ///
 /// Multiplication always returns the unreduced `u128` form. [`Field64`] is the arkworks
 /// field type, whose operations reduce back to `u64`.
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, Zeroize)]
 #[repr(transparent)]
 pub struct Goldilocks<T: GoldilocksReduce = u64>(T);
 
@@ -242,12 +247,6 @@ impl<T: GoldilocksReduce> Goldilocks<T> {
     }
 
     #[inline]
-    pub(crate) fn neg_impl(self) -> Goldilocks<u64> {
-        // When canonical == 0 this returns MODULUS, which is valid non-canonical 0.
-        Goldilocks(MODULUS - self.reduce_fully())
-    }
-
-    #[inline]
     pub(crate) fn inv_impl(self) -> Option<Goldilocks<u128>> {
         let x = Goldilocks(self.reduce_fully());
         if x.0 == 0 {
@@ -272,6 +271,31 @@ impl Goldilocks<Acc> {
         lo_plus_hi: 0,
         hi: 0,
     });
+}
+
+// Comparison, hashing and formatting use the canonical value: `x` and `x + MODULUS`
+// are the same element, so these can't be derived.
+
+impl PartialEq for Goldilocks<u64> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.reduce_fully() == other.reduce_fully()
+    }
+}
+
+impl Eq for Goldilocks<u64> {}
+
+impl Hash for Goldilocks<u64> {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.reduce_fully().hash(state);
+    }
+}
+
+impl Debug for Goldilocks<u64> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.reduce_fully())
+    }
 }
 
 /// Both operands are already reduced; the overflow correction keeps the sum in 64 bits.
@@ -302,6 +326,16 @@ impl Sub for Goldilocks<u64> {
             diff -= EPSILON;
         }
         Self(diff)
+    }
+}
+
+impl Neg for Goldilocks<u64> {
+    type Output = Self;
+
+    #[inline]
+    fn neg(self) -> Self {
+        // When canonical == 0 this returns MODULUS, which is valid non-canonical 0.
+        Self(MODULUS - self.reduce_fully())
     }
 }
 
@@ -352,6 +386,8 @@ impl Add<Goldilocks<u128>> for Goldilocks<Acc> {
 
 #[cfg(test)]
 mod tests {
+    use std::hash::{BuildHasher, RandomState};
+
     use ark_ff::{AdditiveGroup, FftField, Field, Fp64, MontBackend, MontConfig, PrimeField};
     use proptest::prelude::*;
 
@@ -430,6 +466,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn eq_hash_debug_use_canonical_value() {
+        let state = RandomState::new();
+        for (raw, canonical) in [(MODULUS, 0), (MODULUS + 1, 1), (u64::MAX, EPSILON - 1)] {
+            let (a, b) = (Goldilocks::new(raw), Goldilocks::new(canonical));
+            assert_eq!(a, b);
+            assert_eq!(state.hash_one(a), state.hash_one(b));
+            assert_eq!(format!("{a:?}"), canonical.to_string());
+        }
+        assert_ne!(Goldilocks::new(0), Goldilocks::new(1));
     }
 
     proptest! {

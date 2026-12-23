@@ -8,7 +8,6 @@
 use core::{
     cmp::Ordering,
     fmt::{self, Debug, Display, Formatter},
-    hash::{Hash, Hasher},
     iter::{self, Product, Sum},
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign},
     str::FromStr,
@@ -38,7 +37,7 @@ use super::{Acc, Goldilocks, MODULUS};
 /// back to `u64`.
 ///
 /// The motivation for this struct is to decouple Goldilocks<T> from ark while still being able to use Goldilocks within programs that are build around ark traits.
-#[derive(Copy, Clone, Default)]
+#[derive(Copy, Clone, Default, PartialEq, Eq, Hash, Zeroize)]
 #[repr(transparent)]
 pub struct Field64(pub Goldilocks<u64>);
 
@@ -50,23 +49,7 @@ impl Field64 {
     }
 }
 
-// ── Comparison, formatting, hashing, zeroize (lazy canonicalization) ────────
-
-impl PartialEq for Field64 {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.0.reduce_fully() == other.0.reduce_fully()
-    }
-}
-
-impl Eq for Field64 {}
-
-impl Hash for Field64 {
-    #[inline]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.reduce_fully().hash(state);
-    }
-}
+// ── Ordering, formatting (lazy canonicalization) ────────
 
 impl Ord for Field64 {
     #[inline]
@@ -84,19 +67,13 @@ impl PartialOrd for Field64 {
 
 impl Debug for Field64 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.reduce_fully())
+        Debug::fmt(&self.0, f)
     }
 }
 
 impl Display for Field64 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0.reduce_fully())
-    }
-}
-
-impl Zeroize for Field64 {
-    fn zeroize(&mut self) {
-        self.0 .0.zeroize();
     }
 }
 
@@ -122,7 +99,7 @@ impl Neg for Field64 {
 
     #[inline]
     fn neg(self) -> Self {
-        Self(self.0.neg_impl())
+        Self(-self.0)
     }
 }
 
@@ -354,7 +331,7 @@ impl AdditiveGroup for Field64 {
 
     #[inline]
     fn neg_in_place(&mut self) -> &mut Self {
-        *self = Self(self.0.neg_impl());
+        *self = -*self;
         self
     }
 }
