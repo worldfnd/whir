@@ -1,5 +1,5 @@
 //! Arkworks (`ark_ff`), `ark_serialize`, and `spongefish` compatibility boilerplate
-//! for [`Goldilocks<u64>`].
+//! for [`Field64`].
 //!
 //! All arithmetic delegates to the core methods in `super` (`goldilocks.rs`), and
 //! boundaries requiring unique representation lazily canonicalize via
@@ -34,57 +34,73 @@ use zeroize::Zeroize;
 
 use super::{Acc, Goldilocks, MODULUS};
 
+/// Goldilocks as an arkworks field: a [`Goldilocks<u64>`] whose operations all reduce
+/// back to `u64`.
+///
+/// The motivation for this struct is to decouple Goldilocks<T> from ark while still being able to use Goldilocks within programs that are build around ark traits.
+#[derive(Copy, Clone, Default)]
+#[repr(transparent)]
+pub struct Field64(pub Goldilocks<u64>);
+
+impl Field64 {
+    /// Wrap a raw value, which may be non-canonical in `[0, 2^64)`.
+    #[inline]
+    pub const fn new(value: u64) -> Self {
+        Self(Goldilocks::new(value))
+    }
+}
+
 // ── Comparison, formatting, hashing, zeroize (lazy canonicalization) ────────
 
-impl PartialEq for Goldilocks<u64> {
+impl PartialEq for Field64 {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.reduce_fully() == other.reduce_fully()
+        self.0.reduce_fully() == other.0.reduce_fully()
     }
 }
 
-impl Eq for Goldilocks<u64> {}
+impl Eq for Field64 {}
 
-impl Hash for Goldilocks<u64> {
+impl Hash for Field64 {
     #[inline]
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.reduce_fully().hash(state);
+        self.0.reduce_fully().hash(state);
     }
 }
 
-impl Ord for Goldilocks<u64> {
+impl Ord for Field64 {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        self.reduce_fully().cmp(&other.reduce_fully())
+        self.0.reduce_fully().cmp(&other.0.reduce_fully())
     }
 }
 
-impl PartialOrd for Goldilocks<u64> {
+impl PartialOrd for Field64 {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
-impl Debug for Goldilocks<u64> {
+impl Debug for Field64 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.reduce_fully())
+        write!(f, "{}", self.0.reduce_fully())
     }
 }
 
-impl Display for Goldilocks<u64> {
+impl Display for Field64 {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.reduce_fully())
+        write!(f, "{}", self.0.reduce_fully())
     }
 }
 
-impl Zeroize for Goldilocks<u64> {
+impl Zeroize for Field64 {
     fn zeroize(&mut self) {
-        self.0.zeroize();
+        self.0 .0.zeroize();
     }
 }
 
-impl FromStr for Goldilocks<u64> {
+impl FromStr for Field64 {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
@@ -101,19 +117,19 @@ impl FromStr for Goldilocks<u64> {
 
 // ── Operators (all val/ref combinations required by ark_ff::Field) ──────────
 
-impl Neg for Goldilocks<u64> {
+impl Neg for Field64 {
     type Output = Self;
 
     #[inline]
     fn neg(self) -> Self {
-        self.neg_impl()
+        Self(self.0.neg_impl())
     }
 }
 
 macro_rules! impl_op_variants {
     // By-value impl built from `$body`, plus the reference and assign variants.
     ($trait:ident, $method:ident, $assign_trait:ident, $assign_method:ident, $body:expr) => {
-        impl $trait<Self> for Goldilocks<u64> {
+        impl $trait<Self> for Field64 {
             type Output = Self;
 
             #[inline]
@@ -127,7 +143,7 @@ macro_rules! impl_op_variants {
     };
     // Reference and assign variants, delegating to the by-value impl.
     ($trait:ident, $method:ident, $assign_trait:ident, $assign_method:ident) => {
-        impl $trait<&Self> for Goldilocks<u64> {
+        impl $trait<&Self> for Field64 {
             type Output = Self;
 
             #[inline]
@@ -136,7 +152,7 @@ macro_rules! impl_op_variants {
             }
         }
 
-        impl $trait<&mut Self> for Goldilocks<u64> {
+        impl $trait<&mut Self> for Field64 {
             type Output = Self;
 
             #[inline]
@@ -145,39 +161,39 @@ macro_rules! impl_op_variants {
             }
         }
 
-        impl $trait<Goldilocks<u64>> for &Goldilocks<u64> {
-            type Output = Goldilocks<u64>;
+        impl $trait<Field64> for &Field64 {
+            type Output = Field64;
 
             #[inline]
-            fn $method(self, rhs: Goldilocks<u64>) -> Goldilocks<u64> {
+            fn $method(self, rhs: Field64) -> Field64 {
                 (*self).$method(rhs)
             }
         }
 
-        impl $trait<&Goldilocks<u64>> for &Goldilocks<u64> {
-            type Output = Goldilocks<u64>;
+        impl $trait<&Field64> for &Field64 {
+            type Output = Field64;
 
             #[inline]
-            fn $method(self, rhs: &Goldilocks<u64>) -> Goldilocks<u64> {
+            fn $method(self, rhs: &Field64) -> Field64 {
                 (*self).$method(*rhs)
             }
         }
 
-        impl $assign_trait<Self> for Goldilocks<u64> {
+        impl $assign_trait<Self> for Field64 {
             #[inline]
             fn $assign_method(&mut self, rhs: Self) {
                 *self = (*self).$method(rhs);
             }
         }
 
-        impl $assign_trait<&Self> for Goldilocks<u64> {
+        impl $assign_trait<&Self> for Field64 {
             #[inline]
             fn $assign_method(&mut self, rhs: &Self) {
                 *self = (*self).$method(*rhs);
             }
         }
 
-        impl $assign_trait<&mut Self> for Goldilocks<u64> {
+        impl $assign_trait<&mut Self> for Field64 {
             #[inline]
             fn $assign_method(&mut self, rhs: &mut Self) {
                 *self = (*self).$method(*rhs);
@@ -186,43 +202,41 @@ macro_rules! impl_op_variants {
     };
 }
 
-// By-value `Add` and `Sub` live in `goldilocks.rs`.
-impl_op_variants!(Add, add, AddAssign, add_assign);
-impl_op_variants!(Sub, sub, SubAssign, sub_assign);
+impl_op_variants!(Add, add, AddAssign, add_assign, |a, b| Field64(a.0 + b.0));
+impl_op_variants!(Sub, sub, SubAssign, sub_assign, |a, b| Field64(a.0 - b.0));
 // ark_ff boundary: forced reduction (`Mul<Self, Output = Self>`); see the module docs.
 impl_op_variants!(Mul, mul, MulAssign, mul_assign, |a, b| {
-    a.mul_wide(b).reduce_u64()
+    Field64((a.0 * b.0).reduce_u64())
 });
 // ark_ff boundary: forced reduction.
 impl_op_variants!(Div, div, DivAssign, div_assign, |a, b| {
-    a.mul_wide(b.inv_impl().expect("division by zero"))
-        .reduce_u64()
+    Field64((a.0 * b.0.inv_impl().expect("division by zero")).reduce_u64())
 });
 
 /// Adds in 128 bits and reduces once at the end, with no per-element overflow
 /// correction. `n` terms below `2^64` sum to less than `n · 2^64`, which fits in a
 /// `u128` for any `n < 2^64`.
 //TODO this breaks the rule that reduction should be done. But it is here due to ark ff
-impl Sum for Goldilocks<u64> {
+impl Sum for Field64 {
     #[inline]
     fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
-        Goldilocks(iter.map(|x| u128::from(x.0)).sum::<u128>()).reduce_u64()
+        Self(Goldilocks(iter.map(|x| u128::from(x.0 .0)).sum::<u128>()).reduce_u64())
     }
 }
 
-impl<'a> Sum<&'a Self> for Goldilocks<u64> {
+impl<'a> Sum<&'a Self> for Field64 {
     fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
         iter.copied().sum()
     }
 }
 
-impl Product for Goldilocks<u64> {
+impl Product for Field64 {
     fn product<I: Iterator<Item = Self>>(iter: I) -> Self {
         iter.fold(Self::ONE, Mul::mul)
     }
 }
 
-impl<'a> Product<&'a Self> for Goldilocks<u64> {
+impl<'a> Product<&'a Self> for Field64 {
     fn product<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
         iter.copied().product()
     }
@@ -230,20 +244,20 @@ impl<'a> Product<&'a Self> for Goldilocks<u64> {
 
 // ── Integer & BigInt conversions required by ark_ff::PrimeField ─────────────
 
-impl From<bool> for Goldilocks<u64> {
+impl From<bool> for Field64 {
     #[inline]
     fn from(v: bool) -> Self {
-        Self(u64::from(v))
+        Self::new(u64::from(v))
     }
 }
 
 macro_rules! impl_from_unsigned {
     ($($t:ty),*) => {
         $(
-            impl From<$t> for Goldilocks<u64> {
+            impl From<$t> for Field64 {
                 #[inline]
                 fn from(v: $t) -> Self {
-                    Self(u64::from(v))
+                    Self::new(u64::from(v))
                 }
             }
         )*
@@ -252,17 +266,17 @@ macro_rules! impl_from_unsigned {
 
 impl_from_unsigned!(u8, u16, u32, u64);
 
-impl From<u128> for Goldilocks<u64> {
+impl From<u128> for Field64 {
     #[inline]
     fn from(v: u128) -> Self {
-        Goldilocks(v).reduce_u64()
+        Self(Goldilocks(v).reduce_u64())
     }
 }
 
 macro_rules! impl_from_signed {
     ($($t:ty),*) => {
         $(
-            impl From<$t> for Goldilocks<u64> {
+            impl From<$t> for Field64 {
                 #[inline]
                 fn from(v: $t) -> Self {
                     let abs = Self::from(v.unsigned_abs());
@@ -275,62 +289,62 @@ macro_rules! impl_from_signed {
 
 impl_from_signed!(i8, i16, i32, i64, i128);
 
-impl From<BigInt<1>> for Goldilocks<u64> {
+impl From<BigInt<1>> for Field64 {
     #[inline]
     fn from(v: BigInt<1>) -> Self {
-        Self(v.0[0])
+        Self::new(v.0[0])
     }
 }
 
-impl From<Goldilocks<u64>> for BigInt<1> {
+impl From<Field64> for BigInt<1> {
     #[inline]
-    fn from(v: Goldilocks<u64>) -> Self {
-        Self([v.reduce_fully()])
+    fn from(v: Field64) -> Self {
+        Self([v.0.reduce_fully()])
     }
 }
 
-impl From<BigUint> for Goldilocks<u64> {
+impl From<BigUint> for Field64 {
     fn from(v: BigUint) -> Self {
         let rem = v % BigUint::from(MODULUS);
-        Self(rem.iter_u64_digits().next().unwrap_or(0))
+        Self::new(rem.iter_u64_digits().next().unwrap_or(0))
     }
 }
 
-impl From<Goldilocks<u64>> for BigUint {
-    fn from(v: Goldilocks<u64>) -> Self {
-        Self::from(v.reduce_fully())
+impl From<Field64> for BigUint {
+    fn from(v: Field64) -> Self {
+        Self::from(v.0.reduce_fully())
     }
 }
 
 // ── ark_ff traits (Zero, One, AdditiveGroup, Field, PrimeField, FftField) ───
 
-impl Zero for Goldilocks<u64> {
+impl Zero for Field64 {
     #[inline]
     fn zero() -> Self {
-        Self(0)
+        Self::new(0)
     }
 
     #[inline]
     fn is_zero(&self) -> bool {
-        self.reduce_fully() == 0
+        self.0.reduce_fully() == 0
     }
 }
 
-impl One for Goldilocks<u64> {
+impl One for Field64 {
     #[inline]
     fn one() -> Self {
-        Self(1)
+        Self::new(1)
     }
 
     #[inline]
     fn is_one(&self) -> bool {
-        self.reduce_fully() == 1
+        self.0.reduce_fully() == 1
     }
 }
 
-impl AdditiveGroup for Goldilocks<u64> {
+impl AdditiveGroup for Field64 {
     type Scalar = Self;
-    const ZERO: Self = Self(0);
+    const ZERO: Self = Self::new(0);
 
     #[inline]
     fn double_in_place(&mut self) -> &mut Self {
@@ -340,16 +354,16 @@ impl AdditiveGroup for Goldilocks<u64> {
 
     #[inline]
     fn neg_in_place(&mut self) -> &mut Self {
-        *self = self.neg_impl();
+        *self = Self(self.0.neg_impl());
         self
     }
 }
 
-impl Field for Goldilocks<u64> {
+impl Field for Field64 {
     type BasePrimeField = Self;
 
-    const ONE: Self = Self(1);
-    const NEG_ONE: Self = Self(MODULUS - 1);
+    const ONE: Self = Self::new(1);
+    const NEG_ONE: Self = Self::new(MODULUS - 1);
 
     const SQRT_PRECOMP: Option<SqrtPrecomputation<Self>> =
         Some(SqrtPrecomputation::TonelliShanks {
@@ -405,38 +419,38 @@ impl Field for Goldilocks<u64> {
     fn sum_of_products<const T: usize>(a: &[Self; T], b: &[Self; T]) -> Self {
         // ark_ff boundary: forced reduction, so callers cannot keep accumulating in `Acc`.
         match T {
-            0 => Self(0),
-            1 => a[0].mul_wide(b[0]).reduce_u64(),
+            0 => Self::ZERO,
+            1 => Self((a[0].0 * b[0].0).reduce_u64()),
             _ => {
                 let mut acc = Goldilocks::<Acc>::ZERO;
                 for i in 0..T {
-                    acc += a[i].mul_wide(b[i]);
+                    acc += a[i].0 * b[i].0;
                 }
-                acc.reduce_u64()
+                Self(acc.reduce_u64())
             }
         }
     }
 
     #[inline]
     fn square(&self) -> Self {
-        self.square_wide().reduce_u64()
+        Self(self.0.square_wide().reduce_u64())
     }
 
     #[inline]
     fn square_in_place(&mut self) -> &mut Self {
-        *self = self.square_wide().reduce_u64();
+        *self = Self(self.0.square_wide().reduce_u64());
         self
     }
 
     #[inline]
     fn inverse(&self) -> Option<Self> {
-        self.inv_impl().map(Goldilocks::reduce_u64)
+        self.0.inv_impl().map(|inv| Self(inv.reduce_u64()))
     }
 
     #[inline]
     fn inverse_in_place(&mut self) -> Option<&mut Self> {
-        self.inv_impl().map(|inv| {
-            *self = inv.reduce_u64();
+        self.0.inv_impl().map(|inv| {
+            *self = Self(inv.reduce_u64());
             self
         })
     }
@@ -458,11 +472,11 @@ impl Field for Goldilocks<u64> {
 
     #[inline]
     fn mul_by_base_prime_field(&self, elem: &Self::BasePrimeField) -> Self {
-        self.mul_wide(*elem).reduce_u64()
+        Self((self.0 * elem.0).reduce_u64())
     }
 }
 
-impl PrimeField for Goldilocks<u64> {
+impl PrimeField for Field64 {
     type BigInt = BigInt<1>;
 
     const MODULUS: BigInt<1> = BigInt([MODULUS]);
@@ -473,31 +487,31 @@ impl PrimeField for Goldilocks<u64> {
 
     #[inline]
     fn from_bigint(repr: BigInt<1>) -> Option<Self> {
-        (repr.0[0] < MODULUS).then_some(Self(repr.0[0]))
+        (repr.0[0] < MODULUS).then_some(Self::new(repr.0[0]))
     }
 
     #[inline]
     fn into_bigint(self) -> BigInt<1> {
-        BigInt([self.reduce_fully()])
+        BigInt([self.0.reduce_fully()])
     }
 }
 
-impl FftField for Goldilocks<u64> {
-    const GENERATOR: Self = Self(7);
+impl FftField for Field64 {
+    const GENERATOR: Self = Self::new(7);
     const TWO_ADICITY: u32 = 32;
-    const TWO_ADIC_ROOT_OF_UNITY: Self = Self(0x1856_29dc_da58_878c);
+    const TWO_ADIC_ROOT_OF_UNITY: Self = Self::new(0x1856_29dc_da58_878c);
     const SMALL_SUBGROUP_BASE: Option<u32> = Some(15);
     const SMALL_SUBGROUP_BASE_ADICITY: Option<u32> = Some(1);
-    const LARGE_SUBGROUP_ROOT_OF_UNITY: Option<Self> = Some(Self(0x1104_ccab_9493_baeb));
+    const LARGE_SUBGROUP_ROOT_OF_UNITY: Option<Self> = Some(Self::new(0x1104_ccab_9493_baeb));
 }
 
-impl Distribution<Goldilocks<u64>> for Standard {
+impl Distribution<Field64> for Standard {
     #[inline]
-    fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Goldilocks<u64> {
+    fn sample<R: Rng + ?Sized>(&self, rng: &mut R) -> Field64 {
         loop {
             let v: u64 = rng.gen();
             if v < MODULUS {
-                return Goldilocks(v);
+                return Field64::new(v);
             }
         }
     }
@@ -505,7 +519,7 @@ impl Distribution<Goldilocks<u64>> for Standard {
 
 // ── ark_serialize boilerplate ───────────────────────────────────────────────
 
-impl Valid for Goldilocks<u64> {
+impl Valid for Field64 {
     const TRIVIAL_CHECK: bool = true;
 
     #[inline]
@@ -514,7 +528,7 @@ impl Valid for Goldilocks<u64> {
     }
 }
 
-impl CanonicalSerializeWithFlags for Goldilocks<u64> {
+impl CanonicalSerializeWithFlags for Field64 {
     fn serialize_with_flags<W: Write, F: Flags>(
         &self,
         mut writer: W,
@@ -524,7 +538,7 @@ impl CanonicalSerializeWithFlags for Goldilocks<u64> {
             return Err(SerializationError::NotEnoughSpace);
         }
         let mut buf = [0u8; 9];
-        buf[..8].copy_from_slice(&self.reduce_fully().to_le_bytes());
+        buf[..8].copy_from_slice(&self.0.reduce_fully().to_le_bytes());
         let len = self.serialized_size_with_flags::<F>();
         buf[len - 1] |= flags.u8_bitmask();
         writer.write_all(&buf[..len])?;
@@ -537,7 +551,7 @@ impl CanonicalSerializeWithFlags for Goldilocks<u64> {
     }
 }
 
-impl CanonicalSerialize for Goldilocks<u64> {
+impl CanonicalSerialize for Field64 {
     #[inline]
     fn serialize_with_mode<W: Write>(
         &self,
@@ -553,7 +567,7 @@ impl CanonicalSerialize for Goldilocks<u64> {
     }
 }
 
-impl CanonicalDeserializeWithFlags for Goldilocks<u64> {
+impl CanonicalDeserializeWithFlags for Field64 {
     fn deserialize_with_flags<R: Read, F: Flags>(
         mut reader: R,
     ) -> Result<(Self, F), SerializationError> {
@@ -575,7 +589,7 @@ impl CanonicalDeserializeWithFlags for Goldilocks<u64> {
     }
 }
 
-impl CanonicalDeserialize for Goldilocks<u64> {
+impl CanonicalDeserialize for Field64 {
     #[inline]
     fn deserialize_with_mode<R: Read>(
         reader: R,
@@ -600,7 +614,7 @@ mod tests {
 
     #[test]
     fn sum_edge_cases_match_arkworks() {
-        let sum: Field64 = EDGES.iter().copied().map(Goldilocks::new).sum();
+        let sum: Field64 = EDGES.iter().copied().map(Field64::new).sum();
         let ark_sum: ArkField64 = EDGES.iter().map(|&x| ArkField64::from(x % MODULUS)).sum();
         assert_eq!(to_ark(sum), ark_sum);
     }
@@ -608,7 +622,7 @@ mod tests {
     proptest! {
         #[test]
         fn proptest_sum(raws in prop::collection::vec(any::<u64>(), 0..64)) {
-            let sum: Field64 = raws.iter().copied().map(Goldilocks::new).sum();
+            let sum: Field64 = raws.iter().copied().map(Field64::new).sum();
             let expected: ArkField64 = raws.iter().map(|&x| ArkField64::from(x % MODULUS)).sum();
             prop_assert_eq!(to_ark(sum), expected);
         }

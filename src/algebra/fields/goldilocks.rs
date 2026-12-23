@@ -11,6 +11,9 @@ mod ark_compat;
 
 use core::ops::{Add, AddAssign, Mul, Sub};
 
+// Reexport ark compat
+pub use ark_compat::Field64;
+
 /// Goldilocks prime modulus `p = 2^64 - 2^32 + 1`.
 pub const MODULUS: u64 = 0xffff_ffff_0000_0001;
 
@@ -19,7 +22,7 @@ pub const EPSILON: u64 = 0xffff_ffff;
 
 /// Representation-parameterized Goldilocks prime field element (`p = 2^64 - 2^32 + 1`).
 ///
-/// - `Goldilocks<u64>` ([`Field64`]): non-canonical `[0, 2^64)` storage form; boundaries
+/// - `Goldilocks<u64>`: non-canonical `[0, 2^64)` storage form; boundaries
 ///   that require uniqueness lazily canonicalize via [`Goldilocks::reduce_fully`].
 /// - `Goldilocks<u128>`: unreduced 128-bit intermediate (`a * b`, with room for up to
 ///   two `u64` additions before a single reduction: `(2^64-1)^2 + 2(2^64-1) = 2^128-1`).
@@ -28,11 +31,12 @@ pub const EPSILON: u64 = 0xffff_ffff;
 /// be passed straight to them. Each use of a wide value reduces it again: the optimizer
 /// merges repeated uses within one function, but to reuse a wide value across function
 /// calls or loops, call [`Goldilocks::reduce_u64`] once and reuse the result.
+///
+/// Multiplication always returns the unreduced `u128` form. [`Field64`] is the arkworks
+/// field type, whose operations reduce back to `u64`.
 #[derive(Copy, Clone, Default)]
 #[repr(transparent)]
 pub struct Goldilocks<T: GoldilocksReduce = u64>(T);
-
-pub type Field64 = Goldilocks<u64>;
 
 /// Delayed-reduction accumulator for sums of up to `2^31` 128-bit products.
 ///
@@ -362,7 +366,7 @@ mod tests {
     pub(super) type ArkField64 = Fp64<MontBackend<ArkGoldilocksConfig, 1>>;
 
     pub(super) fn to_ark(x: Field64) -> ArkField64 {
-        ArkField64::from(x.reduce_fully())
+        ArkField64::from(x.0.reduce_fully())
     }
 
     // Include non-canonical inputs in `[MODULUS, u64::MAX]` to test lazy canonicalization!
@@ -401,24 +405,27 @@ mod tests {
         );
 
         for &a_raw in &EDGES {
-            let a = Goldilocks::new(a_raw);
+            let a = Field64::new(a_raw);
             let aa = ArkField64::from(a_raw % MODULUS);
             assert_eq!(to_ark(-a), -aa);
             assert_eq!(to_ark(a.double()), aa.double());
             assert_eq!(to_ark(a.square()), aa.square());
             assert_eq!(a.inverse().map(to_ark), aa.inverse());
-            assert_eq!(widening_square_manual(a_raw), a.square_wide().0);
+            assert_eq!(widening_square_manual(a_raw), a.0.square_wide().0);
 
             for &b_raw in &EDGES {
-                let b = Goldilocks::new(b_raw);
+                let b = Field64::new(b_raw);
                 let ab = ArkField64::from(b_raw % MODULUS);
                 assert_eq!(to_ark(a + b), aa + ab);
                 assert_eq!(to_ark(a - b), aa - ab);
                 assert_eq!(to_ark(a * b), aa * ab);
-                assert_eq!(to_ark((a.mul_wide(b) + b).reduce_u64()), aa * ab + ab);
-                assert_eq!(widening_mul_manual(a_raw, b_raw), a.mul_wide(b).0);
                 assert_eq!(
-                    to_ark(Goldilocks::new(reduce_direct((a.mul_wide(b) + b).0))),
+                    to_ark(Field64((a.0.mul_wide(b.0) + b.0).reduce_u64())),
+                    aa * ab + ab
+                );
+                assert_eq!(widening_mul_manual(a_raw, b_raw), a.0.mul_wide(b.0).0);
+                assert_eq!(
+                    to_ark(Field64::new(reduce_direct((a.0.mul_wide(b.0) + b.0).0))),
                     aa * ab + ab
                 );
             }
@@ -434,10 +441,10 @@ mod tests {
             d_raw in any::<u64>(),
         ) {
             let (a, b, c, d) = (
-                Goldilocks::new(a_raw),
-                Goldilocks::new(b_raw),
-                Goldilocks::new(c_raw),
-                Goldilocks::new(d_raw),
+                Field64::new(a_raw),
+                Field64::new(b_raw),
+                Field64::new(c_raw),
+                Field64::new(d_raw),
             );
             let (aa, ab, ac, ad) = (
                 ArkField64::from(a_raw % MODULUS),
@@ -452,16 +459,16 @@ mod tests {
             prop_assert_eq!(to_ark(-a), -aa);
             prop_assert_eq!(to_ark(a.square()), aa.square());
             prop_assert_eq!(a.inverse().map(to_ark), aa.inverse());
-            prop_assert_eq!(to_ark((a.mul_wide(b) + c).reduce_u64()), aa * ab + ac);
+            prop_assert_eq!(to_ark(Field64((a.0.mul_wide(b.0) + c.0).reduce_u64())), aa * ab + ac);
 
             let sop = Field64::sum_of_products(&[a, b, c, d], &[d, c, b, a]);
             let ark_sop = ArkField64::sum_of_products(&[aa, ab, ac, ad], &[ad, ac, ab, aa]);
             prop_assert_eq!(to_ark(sop), ark_sop);
 
-            prop_assert_eq!(widening_mul_manual(a_raw, b_raw), a.mul_wide(b).0);
-            prop_assert_eq!(widening_square_manual(a_raw), a.square_wide().0);
+            prop_assert_eq!(widening_mul_manual(a_raw, b_raw), a.0.mul_wide(b.0).0);
+            prop_assert_eq!(widening_square_manual(a_raw), a.0.square_wide().0);
             prop_assert_eq!(
-                to_ark(Goldilocks::new(reduce_direct((a.mul_wide(b) + c).0))),
+                to_ark(Field64::new(reduce_direct((a.0.mul_wide(b.0) + c.0).0))),
                 aa * ab + ac
             );
         }
@@ -476,7 +483,7 @@ mod tests {
                 acc += x.mul_wide(y);
                 expected += ArkField64::from(x_raw % MODULUS) * ArkField64::from(y_raw % MODULUS);
             }
-            prop_assert_eq!(to_ark(acc.reduce_u64()), expected);
+            prop_assert_eq!(to_ark(Field64(acc.reduce_u64())), expected);
         }
     }
 }
