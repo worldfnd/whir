@@ -275,8 +275,6 @@ impl<T: GoldilocksReduce> Goldilocks<T> {
         Goldilocks(widening_square(self.reduce_u64().0))
     }
 
-    pub fn root() {}
-
     /// Exponentiation by square-and-multiply. Variable time in `n`.
     #[inline]
     pub fn pow(&self, n: u64) -> Goldilocks<u128> {
@@ -310,6 +308,20 @@ impl<T: GoldilocksReduce> Goldilocks<T> {
         let t31 = t30.sq_n(1) * x;
         let t63 = t31.sq_n(32) * t31;
         Some(t63.sq_n(1) * x)
+    }
+}
+
+impl Goldilocks<u64> {
+    /// Primitive `2^log_n`-th root of unity, for `log_n <= 32`.
+    ///
+    /// Squaring the root for `log_n` gives the root for `log_n - 1`.
+    #[inline]
+    pub const fn root_of_unity(log_n: u32) -> Self {
+        assert!(log_n <= TWO_ADICITY, "no root of unity of this order");
+        Self(reduce_u128_to_u64(const_pow(
+            TWO_ADIC_ROOT.0,
+            1 << (TWO_ADICITY - log_n),
+        )))
     }
 }
 
@@ -531,6 +543,18 @@ mod tests {
             }
             // Exponents too large to multiply out: `a^p = a` (Fermat).
             assert_eq!(a.pow(MODULUS).reduce_u64(), a);
+        }
+    }
+
+    #[test]
+    fn roots_of_unity_are_primitive() {
+        // The order-2 root is `-1` and each root squares to the previous one, so the root
+        // for `log_n` has order exactly `2^log_n`.
+        let root = |log_n| Goldilocks::root_of_unity(log_n).reduce_fully();
+        assert_eq!(root(0), 1);
+        assert_eq!(root(1), MODULUS - 1);
+        for log_n in 1..=TWO_ADICITY {
+            assert_eq!(mul_mod(root(log_n), root(log_n)), root(log_n - 1));
         }
     }
 
