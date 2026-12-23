@@ -305,11 +305,11 @@ impl Sub for Goldilocks<u64> {
     }
 }
 
-impl<U: GoldilocksReduce> Mul<Goldilocks<U>> for Goldilocks<u128> {
-    type Output = Self;
+impl<U: GoldilocksReduce, T: GoldilocksReduce> Mul<Goldilocks<U>> for Goldilocks<T> {
+    type Output = Goldilocks<u128>;
 
     #[inline]
-    fn mul(self, rhs: Goldilocks<U>) -> Self {
+    fn mul(self, rhs: Goldilocks<U>) -> Goldilocks<u128> {
         self.mul_wide(rhs)
     }
 }
