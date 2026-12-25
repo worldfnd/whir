@@ -9,7 +9,15 @@
 //!   for comparison, hashing, or serialization.
 mod ark_compat;
 
-use core::ops::{Add, AddAssign, Mul, Sub};
+use core::{
+    fmt::{self, Debug, Formatter},
+    hash::{Hash, Hasher},
+    ops::{Add, AddAssign, Mul, Neg, Sub},
+};
+
+// Reexport ark compat
+pub use ark_compat::Field64;
+use zeroize::Zeroize;
 
 /// Goldilocks prime modulus `p = 2^64 - 2^32 + 1`.
 pub const MODULUS: u64 = 0xffff_ffff_0000_0001;
@@ -17,9 +25,17 @@ pub const MODULUS: u64 = 0xffff_ffff_0000_0001;
 /// `EPSILON = 2^32 - 1 = 2^64 - p` (so `2^64 ≡ EPSILON (mod p)`).
 pub const EPSILON: u64 = 0xffff_ffff;
 
+const GENERATOR: Goldilocks = Goldilocks(7);
+const TWO_ADICITY: u32 = 32;
+// primitive 2^32 root
+const TWO_ADIC_ROOT: Goldilocks = Goldilocks(reduce_u128_to_u64(const_pow(
+    GENERATOR.0,
+    (MODULUS - 1) >> TWO_ADICITY,
+)));
+
 /// Representation-parameterized Goldilocks prime field element (`p = 2^64 - 2^32 + 1`).
 ///
-/// - `Goldilocks<u64>` ([`Field64`]): non-canonical `[0, 2^64)` storage form; boundaries
+/// - `Goldilocks<u64>`: non-canonical `[0, 2^64)` storage form; boundaries
 ///   that require uniqueness lazily canonicalize via [`Goldilocks::reduce_fully`].
 /// - `Goldilocks<u128>`: unreduced 128-bit intermediate (`a * b`, with room for up to
 ///   two `u64` additions before a single reduction: `(2^64-1)^2 + 2(2^64-1) = 2^128-1`).
@@ -28,11 +44,12 @@ pub const EPSILON: u64 = 0xffff_ffff;
 /// be passed straight to them. Each use of a wide value reduces it again: the optimizer
 /// merges repeated uses within one function, but to reuse a wide value across function
 /// calls or loops, call [`Goldilocks::reduce_u64`] once and reuse the result.
-#[derive(Copy, Clone, Default)]
+///
+/// Multiplication always returns the unreduced `u128` form. [`Field64`] is the arkworks
+/// field type, whose operations reduce back to `u64`.
+#[derive(Copy, Clone, Default, Zeroize)]
 #[repr(transparent)]
 pub struct Goldilocks<T: GoldilocksReduce = u64>(T);
-
-pub type Field64 = Goldilocks<u64>;
 
 /// Delayed-reduction accumulator for sums of up to `2^31` 128-bit products.
 ///
@@ -47,7 +64,7 @@ pub struct Acc {
 
 /// Backing representation of a [`Goldilocks`] element: how to bring it down to
 /// non-canonical 64-bit storage form (`[0, 2^64)`).
-pub trait GoldilocksReduce {
+pub trait GoldilocksReduce: Copy {
     /// Reduce into non-canonical 64-bit storage form `Goldilocks<u64>` (`[0, 2^64)`).
     fn reduce_u64(self) -> Goldilocks<u64>;
 }
@@ -60,24 +77,9 @@ impl GoldilocksReduce for u64 {
 }
 
 impl GoldilocksReduce for u128 {
-    /// Multiplication-free reduction of any `u128` into non-canonical `[0, 2^64)`.
     #[inline]
     fn reduce_u64(self) -> Goldilocks<u64> {
-        // Splits `x = lo + hi_lo * 2^64 + hi_hi * 2^96` and applies:
-        // - `2^96 ≡ -1 (mod p)` → `t0 = lo - hi_hi` (borrow prob < 2^-33)
-        // - `2^64 ≡ 2^32 - 1 (mod p)` → `t1 = (hi_lo << 32) - hi_lo` (shift + sub, no mul)
-        //
-        // NOTES:
-        // - reduce_delayed gets compiled to the wrong instructions on WASM that why we fallback to direct reduction
-        // - for a small set of values reduce_direct and reduce_delayed have different non-canonical representation
-        #[cfg(target_arch = "wasm32")]
-        {
-            Goldilocks(reduce_direct(self))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Goldilocks(reduce_delayed(self))
-        }
+        Goldilocks(reduce_u128_to_u64(self))
     }
 }
 
@@ -96,6 +98,26 @@ impl GoldilocksReduce for Acc {
 #[inline]
 #[cold]
 const fn cold_path() {}
+
+/// Multiplication-free reduction of any `u128` into non-canonical `[0, 2^64)`.
+#[inline]
+const fn reduce_u128_to_u64(x: u128) -> u64 {
+    // Splits `x = lo + hi_lo * 2^64 + hi_hi * 2^96` and applies:
+    // - `2^96 ≡ -1 (mod p)` → `t0 = lo - hi_hi` (borrow prob < 2^-33)
+    // - `2^64 ≡ 2^32 - 1 (mod p)` → `t1 = (hi_lo << 32) - hi_lo` (shift + sub, no mul)
+    //
+    // NOTES:
+    // - reduce_delayed gets compiled to the wrong instructions on WASM that why we fallback to direct reduction
+    // - for a small set of values reduce_direct and reduce_delayed have different non-canonical representation
+    #[cfg(target_arch = "wasm32")]
+    {
+        reduce_direct(x)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        reduce_delayed(x)
+    }
+}
 
 #[inline]
 // Delay the sub and add of respectively the borrow and carry
@@ -138,6 +160,32 @@ const fn reduce_direct(x: u128) -> u64 {
     }
 }
 
+/// 64x64 -> 128-bit widening multiplication.
+#[inline]
+const fn widening_mul(a: u64, b: u64) -> u128 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        widening_mul_manual(a, b)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        a as u128 * b as u128
+    }
+}
+
+/// 64-bit squaring -> 128-bit.
+#[inline]
+const fn widening_square(a: u64) -> u128 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        widening_square_manual(a)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        a as u128 * a as u128
+    }
+}
+
 /// Manual 64x64 -> 128-bit widening multiplication for `wasm32` (avoids `__multi3`).
 #[inline]
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
@@ -174,6 +222,22 @@ const fn widening_square_manual(a: u64) -> u128 {
     (prod_lo as u128) | ((prod_hi as u128) << 64)
 }
 
+/// `base^n` as an unreduced product, by square-and-multiply. Variable time in `n`.
+///
+/// Works on raw integers because trait methods can't be called in `const` contexts.
+#[inline]
+const fn const_pow(mut base: u64, mut n: u64) -> u128 {
+    let mut acc = 1;
+    while n > 0 {
+        if n & 1 == 1 {
+            acc = widening_mul(reduce_u128_to_u64(acc), base);
+        }
+        base = reduce_u128_to_u64(widening_square(base));
+        n >>= 1;
+    }
+    acc
+}
+
 impl<T: GoldilocksReduce> Goldilocks<T> {
     /// Wrap a backing value (a `u64` may be non-canonical in `[0, 2^64)`).
     #[inline]
@@ -202,29 +266,19 @@ impl<T: GoldilocksReduce> Goldilocks<T> {
     /// for up to two `u64` additions before a single reduction.
     #[inline]
     pub fn mul_wide<U: GoldilocksReduce>(self, rhs: Goldilocks<U>) -> Goldilocks<u128> {
-        let (a, b) = (self.reduce_u64().0, rhs.reduce_u64().0);
-        #[cfg(target_arch = "wasm32")]
-        {
-            Goldilocks(widening_mul_manual(a, b))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Goldilocks(u128::from(a) * u128::from(b))
-        }
+        Goldilocks(widening_mul(self.reduce_u64().0, rhs.reduce_u64().0))
     }
 
     /// Widening square into an unreduced `Goldilocks<u128>`.
     #[inline]
     pub fn square_wide(self) -> Goldilocks<u128> {
-        let a = self.reduce_u64().0;
-        #[cfg(target_arch = "wasm32")]
-        {
-            Goldilocks(widening_square_manual(a))
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            Goldilocks(u128::from(a) * u128::from(a))
-        }
+        Goldilocks(widening_square(self.reduce_u64().0))
+    }
+
+    /// Exponentiation by square-and-multiply. Variable time in `n`.
+    #[inline]
+    pub fn pow(&self, n: u64) -> Goldilocks<u128> {
+        Goldilocks(const_pow(self.reduce_u64().0, n))
     }
 
     /// `self^(2^n)` for `n >= 1`
@@ -235,12 +289,6 @@ impl<T: GoldilocksReduce> Goldilocks<T> {
             y = y.square_wide();
         }
         y
-    }
-
-    #[inline]
-    pub(crate) fn neg_impl(self) -> Goldilocks<u64> {
-        // When canonical == 0 this returns MODULUS, which is valid non-canonical 0.
-        Goldilocks(MODULUS - self.reduce_fully())
     }
 
     #[inline]
@@ -263,11 +311,50 @@ impl<T: GoldilocksReduce> Goldilocks<T> {
     }
 }
 
+impl Goldilocks<u64> {
+    /// Primitive `2^log_n`-th root of unity, for `log_n <= 32`.
+    ///
+    /// Squaring the root for `log_n` gives the root for `log_n - 1`.
+    #[inline]
+    pub const fn root_of_unity(log_n: u32) -> Self {
+        assert!(log_n <= TWO_ADICITY, "no root of unity of this order");
+        Self(reduce_u128_to_u64(const_pow(
+            TWO_ADIC_ROOT.0,
+            1 << (TWO_ADICITY - log_n),
+        )))
+    }
+}
+
 impl Goldilocks<Acc> {
     pub const ZERO: Self = Self(Acc {
         lo_plus_hi: 0,
         hi: 0,
     });
+}
+
+// Comparison, hashing and formatting use the canonical value: `x` and `x + MODULUS`
+// are the same element, so these can't be derived.
+
+impl PartialEq for Goldilocks<u64> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.reduce_fully() == other.reduce_fully()
+    }
+}
+
+impl Eq for Goldilocks<u64> {}
+
+impl Hash for Goldilocks<u64> {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.reduce_fully().hash(state);
+    }
+}
+
+impl Debug for Goldilocks<u64> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.reduce_fully())
+    }
 }
 
 /// Both operands are already reduced; the overflow correction keeps the sum in 64 bits.
@@ -301,11 +388,21 @@ impl Sub for Goldilocks<u64> {
     }
 }
 
-impl<U: GoldilocksReduce> Mul<Goldilocks<U>> for Goldilocks<u128> {
+impl Neg for Goldilocks<u64> {
     type Output = Self;
 
     #[inline]
-    fn mul(self, rhs: Goldilocks<U>) -> Self {
+    fn neg(self) -> Self {
+        // When canonical == 0 this returns MODULUS, which is valid non-canonical 0.
+        Self(MODULUS - self.reduce_fully())
+    }
+}
+
+impl<U: GoldilocksReduce, T: GoldilocksReduce> Mul<Goldilocks<U>> for Goldilocks<T> {
+    type Output = Goldilocks<u128>;
+
+    #[inline]
+    fn mul(self, rhs: Goldilocks<U>) -> Goldilocks<u128> {
         self.mul_wide(rhs)
     }
 }
@@ -348,6 +445,8 @@ impl Add<Goldilocks<u128>> for Goldilocks<Acc> {
 
 #[cfg(test)]
 mod tests {
+    use std::hash::{BuildHasher, RandomState};
+
     use ark_ff::{AdditiveGroup, FftField, Field, Fp64, MontBackend, MontConfig, PrimeField};
     use proptest::prelude::*;
 
@@ -362,7 +461,7 @@ mod tests {
     pub(super) type ArkField64 = Fp64<MontBackend<ArkGoldilocksConfig, 1>>;
 
     pub(super) fn to_ark(x: Field64) -> ArkField64 {
-        ArkField64::from(x.reduce_fully())
+        ArkField64::from(x.0.reduce_fully())
     }
 
     // Include non-canonical inputs in `[MODULUS, u64::MAX]` to test lazy canonicalization!
@@ -401,28 +500,74 @@ mod tests {
         );
 
         for &a_raw in &EDGES {
-            let a = Goldilocks::new(a_raw);
+            let a = Field64::new(a_raw);
             let aa = ArkField64::from(a_raw % MODULUS);
             assert_eq!(to_ark(-a), -aa);
             assert_eq!(to_ark(a.double()), aa.double());
             assert_eq!(to_ark(a.square()), aa.square());
             assert_eq!(a.inverse().map(to_ark), aa.inverse());
-            assert_eq!(widening_square_manual(a_raw), a.square_wide().0);
+            assert_eq!(widening_square_manual(a_raw), a.0.square_wide().0);
 
             for &b_raw in &EDGES {
-                let b = Goldilocks::new(b_raw);
+                let b = Field64::new(b_raw);
                 let ab = ArkField64::from(b_raw % MODULUS);
                 assert_eq!(to_ark(a + b), aa + ab);
                 assert_eq!(to_ark(a - b), aa - ab);
                 assert_eq!(to_ark(a * b), aa * ab);
-                assert_eq!(to_ark((a.mul_wide(b) + b).reduce_u64()), aa * ab + ab);
-                assert_eq!(widening_mul_manual(a_raw, b_raw), a.mul_wide(b).0);
                 assert_eq!(
-                    to_ark(Goldilocks::new(reduce_direct((a.mul_wide(b) + b).0))),
+                    to_ark(Field64((a.0.mul_wide(b.0) + b.0).reduce_u64())),
+                    aa * ab + ab
+                );
+                assert_eq!(widening_mul_manual(a_raw, b_raw), a.0.mul_wide(b.0).0);
+                assert_eq!(
+                    to_ark(Field64::new(reduce_direct((a.0.mul_wide(b.0) + b.0).0))),
                     aa * ab + ab
                 );
             }
         }
+    }
+
+    /// Reference multiplication: integer product, then `% MODULUS`.
+    fn mul_mod(a: u64, b: u64) -> u64 {
+        (u128::from(a) * u128::from(b) % u128::from(MODULUS)) as u64
+    }
+
+    #[test]
+    fn pow_matches_repeated_multiplication() {
+        for &a_raw in &EDGES {
+            let a = Goldilocks::new(a_raw);
+            let mut expected = 1;
+            for n in 0..100 {
+                assert_eq!(a.pow(n).reduce_fully(), expected, "{a_raw}^{n}");
+                expected = mul_mod(expected, a_raw);
+            }
+            // Exponents too large to multiply out: `a^p = a` (Fermat).
+            assert_eq!(a.pow(MODULUS).reduce_u64(), a);
+        }
+    }
+
+    #[test]
+    fn roots_of_unity_are_primitive() {
+        // The order-2 root is `-1` and each root squares to the previous one, so the root
+        // for `log_n` has order exactly `2^log_n`.
+        let root = |log_n| Goldilocks::root_of_unity(log_n).reduce_fully();
+        assert_eq!(root(0), 1);
+        assert_eq!(root(1), MODULUS - 1);
+        for log_n in 1..=TWO_ADICITY {
+            assert_eq!(mul_mod(root(log_n), root(log_n)), root(log_n - 1));
+        }
+    }
+
+    #[test]
+    fn eq_hash_debug_use_canonical_value() {
+        let state = RandomState::new();
+        for (raw, canonical) in [(MODULUS, 0), (MODULUS + 1, 1), (u64::MAX, EPSILON - 1)] {
+            let (a, b) = (Goldilocks::new(raw), Goldilocks::new(canonical));
+            assert_eq!(a, b);
+            assert_eq!(state.hash_one(a), state.hash_one(b));
+            assert_eq!(format!("{a:?}"), canonical.to_string());
+        }
+        assert_ne!(Goldilocks::new(0), Goldilocks::new(1));
     }
 
     proptest! {
@@ -434,10 +579,10 @@ mod tests {
             d_raw in any::<u64>(),
         ) {
             let (a, b, c, d) = (
-                Goldilocks::new(a_raw),
-                Goldilocks::new(b_raw),
-                Goldilocks::new(c_raw),
-                Goldilocks::new(d_raw),
+                Field64::new(a_raw),
+                Field64::new(b_raw),
+                Field64::new(c_raw),
+                Field64::new(d_raw),
             );
             let (aa, ab, ac, ad) = (
                 ArkField64::from(a_raw % MODULUS),
@@ -452,16 +597,16 @@ mod tests {
             prop_assert_eq!(to_ark(-a), -aa);
             prop_assert_eq!(to_ark(a.square()), aa.square());
             prop_assert_eq!(a.inverse().map(to_ark), aa.inverse());
-            prop_assert_eq!(to_ark((a.mul_wide(b) + c).reduce_u64()), aa * ab + ac);
+            prop_assert_eq!(to_ark(Field64((a.0.mul_wide(b.0) + c.0).reduce_u64())), aa * ab + ac);
 
             let sop = Field64::sum_of_products(&[a, b, c, d], &[d, c, b, a]);
             let ark_sop = ArkField64::sum_of_products(&[aa, ab, ac, ad], &[ad, ac, ab, aa]);
             prop_assert_eq!(to_ark(sop), ark_sop);
 
-            prop_assert_eq!(widening_mul_manual(a_raw, b_raw), a.mul_wide(b).0);
-            prop_assert_eq!(widening_square_manual(a_raw), a.square_wide().0);
+            prop_assert_eq!(widening_mul_manual(a_raw, b_raw), a.0.mul_wide(b.0).0);
+            prop_assert_eq!(widening_square_manual(a_raw), a.0.square_wide().0);
             prop_assert_eq!(
-                to_ark(Goldilocks::new(reduce_direct((a.mul_wide(b) + c).0))),
+                to_ark(Field64::new(reduce_direct((a.0.mul_wide(b.0) + c.0).0))),
                 aa * ab + ac
             );
         }
@@ -476,7 +621,7 @@ mod tests {
                 acc += x.mul_wide(y);
                 expected += ArkField64::from(x_raw % MODULUS) * ArkField64::from(y_raw % MODULUS);
             }
-            prop_assert_eq!(to_ark(acc.reduce_u64()), expected);
+            prop_assert_eq!(to_ark(Field64(acc.reduce_u64())), expected);
         }
     }
 }

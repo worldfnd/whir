@@ -253,14 +253,14 @@ mod mul_add_add {
 
     #[divan::bench]
     fn custom_fused(bencher: Bencher) {
-        let a = to_field::<CustomF>(&random_raw(1, N));
-        let b = to_field::<CustomF>(&random_raw(2, N));
-        let c = to_field::<CustomF>(&random_raw(3, N));
-        let d = to_field::<CustomF>(&random_raw(4, N));
-        let mut out = vec![CustomF::ZERO; N];
+        let a: Vec<_> = random_raw(1, N).into_iter().map(Goldilocks::new).collect();
+        let b: Vec<_> = random_raw(2, N).into_iter().map(Goldilocks::new).collect();
+        let c: Vec<_> = random_raw(3, N).into_iter().map(Goldilocks::new).collect();
+        let d: Vec<_> = random_raw(4, N).into_iter().map(Goldilocks::new).collect();
+        let mut out = vec![Goldilocks::new(0u64); N];
         bencher.counter(ItemsCount::new(N)).bench_local(|| {
             for i in 0..N {
-                out[i] = (a[i].mul_wide(b[i]) + c[i] + d[i]).reduce_u64();
+                out[i] = (a[i] * b[i] + c[i] + d[i]).reduce_u64();
             }
             black_box(&out);
         });
@@ -343,12 +343,12 @@ mod dot_product {
 
     #[divan::bench]
     fn custom_acc(bencher: Bencher) {
-        let a = to_field::<CustomF>(&random_raw(20, N));
-        let b = to_field::<CustomF>(&random_raw(21, N));
+        let a: Vec<_> = random_raw(20, N).into_iter().map(Goldilocks::new).collect();
+        let b: Vec<_> = random_raw(21, N).into_iter().map(Goldilocks::new).collect();
         bencher.counter(ItemsCount::new(N)).bench_local(|| {
             let mut acc = Goldilocks::<Acc>::ZERO;
             for (&x, &y) in a.iter().zip(&b) {
-                acc += x.mul_wide(y);
+                acc += x * y;
             }
             black_box(acc.reduce_u64())
         });
