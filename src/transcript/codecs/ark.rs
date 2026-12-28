@@ -5,7 +5,7 @@ use spongefish::NargReader;
 
 use super::{Encoding, FromNarg, FromUniform};
 use crate::{
-    algebra::fields::Goldilocks,
+    algebra::fields::Field64,
     transcript::{VerificationError, VerificationResult},
 };
 
@@ -77,7 +77,7 @@ impl_field_codecs!(
     degree = 1
 );
 impl_field_codecs!(
-    impl [] for Goldilocks<u64>,
+    impl [] for Field64,
     modulus_bits = <Self as PrimeField>::MODULUS_BIT_SIZE,
     degree = 1
 );
