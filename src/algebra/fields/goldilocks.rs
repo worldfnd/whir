@@ -9,9 +9,6 @@
 //!   for comparison, hashing, or serialization.
 mod ark_compat;
 pub mod ext2;
-mod ext2_ark_compat;
-
-pub use ext2::{Acc2, Field64_2, Goldilocks2};
 
 use core::{
     fmt::{self, Debug, Formatter},
@@ -55,16 +52,20 @@ const TWO_ADIC_ROOT: Goldilocks = Goldilocks(reduce_u128_to_u64(const_pow(
 #[repr(transparent)]
 pub struct Goldilocks<T: GoldilocksReduce = u64>(T);
 
-/// Delayed-reduction accumulator for sums of up to `2^31` 128-bit products.
+/// Delayed-reduction accumulator for sums of up to `2^32 - 2` 128-bit products.
 ///
-/// Splits each product into its top 32 bits (`val >> 96`, accumulated in `hi`) and
-/// low 96 bits (`lo_plus_hi - (hi << 96)`), avoiding a 3-limb carry chain and reducing
-/// with a single `u128` reduction via `2^96 ≡ -1 (mod p)`.
+/// `hi` counts the carries out of `lo`. `2^128 ≡ -2^32` and `2^96 ≡ -1 (mod p)`, so they
+/// reduce together with the top 32 bits of `lo`, at the cost of a single product.
+///
+/// Without a carry flag it is cheaper to let `hi` add up the top 32 bits of the products
+/// instead, see `HAS_CARRY_FLAG`.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct Acc {
-    lo_plus_hi: u128,
+    lo: u128,
     hi: u64,
 }
+
+const HAS_CARRY_FLAG: bool = !cfg!(target_arch = "wasm32");
 
 /// Backing representation of a [`Goldilocks`] element: how to bring it down to
 /// non-canonical 64-bit storage form (`[0, 2^64)`).
@@ -90,10 +91,15 @@ impl GoldilocksReduce for u128 {
 impl GoldilocksReduce for Acc {
     #[inline]
     fn reduce_u64(self) -> Goldilocks<u64> {
-        // Recover the low 96-bit sum and fold `hi * 2^96 ≡ -hi (mod p)` in one `u128` reduction.
-        // For N <= 2^31 products: `lo < 2^127` and `hi < 2^63 < MODULUS`, so no over/underflow.
-        let lo = self.lo_plus_hi.wrapping_sub(u128::from(self.hi) << 96);
-        (lo + u128::from(MODULUS - self.hi)).reduce_u64()
+        let hi = (self.lo >> 64) as u64;
+        // The sum divided by `2^96`. Below `MODULUS` for up to `2^32 - 2` products.
+        let hi_hi = if HAS_CARRY_FLAG {
+            (hi >> 32) | (self.hi << 32)
+        } else {
+            // `self.hi` lacks the carries out of the low 96 bits, which are fewer than `2^32`.
+            self.hi + ((hi >> 32).wrapping_sub(self.hi) & EPSILON)
+        };
+        Goldilocks(reduce_limbs(self.lo as u64, hi, hi_hi))
     }
 }
 
@@ -102,6 +108,26 @@ impl GoldilocksReduce for Acc {
 #[inline]
 #[cold]
 const fn cold_path() {}
+
+/// `x - EPSILON`, for corrections that are needed about once in `2^32` times.
+///
+/// Out of line, so that the compiler branches around the call. It would otherwise compute the
+/// correction every time, and the instruction count is what limits throughput. On wasm, the
+/// call costs more than it saves.
+#[cfg_attr(target_arch = "wasm32", inline)]
+#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
+const fn rare_sub_epsilon(x: u64) -> u64 {
+    cold_path();
+    x.wrapping_sub(EPSILON)
+}
+
+/// `x + EPSILON`, see [`rare_sub_epsilon`].
+#[cfg_attr(target_arch = "wasm32", inline)]
+#[cfg_attr(not(target_arch = "wasm32"), cold, inline(never))]
+const fn rare_add_epsilon(x: u64) -> u64 {
+    cold_path();
+    x.wrapping_add(EPSILON)
+}
 
 /// Multiplication-free reduction of any `u128` into non-canonical `[0, 2^64)`.
 #[inline]
@@ -124,20 +150,26 @@ const fn reduce_u128_to_u64(x: u128) -> u64 {
 }
 
 #[inline]
-// Delay the sub and add of respectively the borrow and carry
-// Delaying correction to shorten the latency chain by 1.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const fn reduce_delayed(x: u128) -> u64 {
-    let lo = x as u64;
     let hi = (x >> 64) as u64;
-    let hi_lo = hi & 0xffff_ffff;
-    let hi_hi = hi >> 32;
+    reduce_limbs(x as u64, hi, hi >> 32)
+}
 
-    let (t0, borrow) = lo.overflowing_sub(hi_hi);
+/// Reduce `lo + (hi mod 2^32) * 2^64 + hi_hi * 2^96` for `hi_hi < MODULUS`.
+#[inline]
+const fn reduce_limbs(lo: u64, hi: u64, hi_hi: u64) -> u64 {
+    let (mut t0, borrow) = lo.overflowing_sub(hi_hi);
+    if borrow {
+        t0 = rare_sub_epsilon(t0);
+    }
+    // Masking after the branch lets it merge into the subtraction, which shortens the latency
+    // chain by 1.
+    let hi_lo = hi & EPSILON;
     let t1 = (hi_lo << 32) - hi_lo;
     let (res, carry) = t0.overflowing_add(t1);
-
-    res.wrapping_sub(borrow as u64 * EPSILON)
-        .wrapping_add(carry as u64 * EPSILON)
+    // On carry `res <= 2^64 - 2^33`, so this does not overflow.
+    res.wrapping_add(carry as u64 * EPSILON)
 }
 
 #[inline]
@@ -329,11 +361,20 @@ impl Goldilocks<u64> {
     }
 }
 
+impl Goldilocks<u128> {
+    /// `(self + rhs).reduce_u64()` for two products, without going through [`Acc`].
+    #[inline]
+    pub const fn reduce_sum(self, rhs: Self) -> Goldilocks<u64> {
+        let (sum, carry) = self.0.overflowing_add(rhs.0);
+        let hi = (sum >> 64) as u64;
+        // Selecting the carry's value is faster than shifting it into place.
+        let carry = if carry { 1 << 32 } else { 0 };
+        Goldilocks(reduce_limbs(sum as u64, hi, (hi >> 32) | carry))
+    }
+}
+
 impl Goldilocks<Acc> {
-    pub const ZERO: Self = Self(Acc {
-        lo_plus_hi: 0,
-        hi: 0,
-    });
+    pub const ZERO: Self = Self(Acc { lo: 0, hi: 0 });
 }
 
 // Comparison, hashing and formatting use the canonical value: `x` and `x + MODULUS`
@@ -367,9 +408,12 @@ impl Add for Goldilocks<u64> {
 
     #[inline]
     fn add(self, rhs: Self) -> Self {
-        // With `rhs < p` the sum overflows by at most `p - 2`, so one correction suffices.
-        let (sum, over) = self.0.overflowing_add(rhs.reduce_fully());
-        Self(sum.wrapping_add(if over { EPSILON } else { 0 }))
+        let (sum, over) = self.0.overflowing_add(rhs.0);
+        let (mut sum, over) = sum.overflowing_add(if over { EPSILON } else { 0 });
+        if over {
+            sum = rare_add_epsilon(sum);
+        }
+        Self(sum)
     }
 }
 
@@ -378,9 +422,12 @@ impl Sub for Goldilocks<u64> {
 
     #[inline]
     fn sub(self, rhs: Self) -> Self {
-        // With `rhs < p` a borrow leaves `diff > EPSILON`, so one correction suffices.
-        let (diff, under) = self.0.overflowing_sub(rhs.reduce_fully());
-        Self(diff.wrapping_sub(if under { EPSILON } else { 0 }))
+        let (diff, under) = self.0.overflowing_sub(rhs.0);
+        let (mut diff, under) = diff.overflowing_sub(if under { EPSILON } else { 0 });
+        if under {
+            diff = rare_sub_epsilon(diff);
+        }
+        Self(diff)
     }
 }
 
@@ -423,9 +470,22 @@ impl AddAssign<Goldilocks<u128>> for Goldilocks<Acc> {
     #[inline]
     #[allow(clippy::suspicious_op_assign_impl)]
     fn add_assign(&mut self, rhs: Goldilocks<u128>) {
-        let val_hi = (rhs.0 >> 96) as u64;
-        self.0.lo_plus_hi = self.0.lo_plus_hi.wrapping_add(rhs.0);
-        self.0.hi = self.0.hi.wrapping_add(val_hi);
+        let (lo, carry) = self.0.lo.overflowing_add(rhs.0);
+        self.0.lo = lo;
+        self.0.hi += if HAS_CARRY_FLAG {
+            u64::from(carry)
+        } else {
+            (rhs.0 >> 96) as u64
+        };
+    }
+}
+
+impl AddAssign for Goldilocks<Acc> {
+    #[inline]
+    fn add_assign(&mut self, rhs: Self) {
+        let (lo, carry) = self.0.lo.overflowing_add(rhs.0.lo);
+        self.0.lo = lo;
+        self.0.hi += rhs.0.hi + u64::from(carry && HAS_CARRY_FLAG);
     }
 }
 
@@ -564,6 +624,22 @@ mod tests {
             assert_eq!(format!("{a:?}"), canonical.to_string());
         }
         assert_ne!(Goldilocks::new(0), Goldilocks::new(1));
+    }
+
+    #[test]
+    fn acc_reduces_longest_sums() {
+        for x in [1, u128::from(MODULUS), 1 << 96, u128::MAX - 1, u128::MAX] {
+            let x = Goldilocks::new(x);
+            let mut power = Goldilocks::<Acc>::ZERO + x;
+            let mut sum = Goldilocks::<Acc>::ZERO;
+            for _ in 1..32 {
+                power += power;
+                sum += power;
+            }
+            // `2 + 4 + … + 2^31` terms.
+            let expected = (x.reduce_u64() * Goldilocks::new(EPSILON - 1)).reduce_u64();
+            assert_eq!(sum.reduce_u64(), expected);
+        }
     }
 
     proptest! {

@@ -398,6 +398,7 @@ impl Field for Field64 {
         match T {
             0 => Self::ZERO,
             1 => Self((a[0].0 * b[0].0).reduce_u64()),
+            2 => Self((a[0].0 * b[0].0).reduce_sum(a[1].0 * b[1].0)),
             _ => {
                 let mut acc = Goldilocks::<Acc>::ZERO;
                 for i in 0..T {

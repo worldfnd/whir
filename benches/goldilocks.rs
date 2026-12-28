@@ -1,14 +1,16 @@
 #![allow(clippy::wildcard_imports)]
 
 use ark_ff::{
-    AdditiveGroup, Field, Fp2, Fp2Config, Fp3, Fp3Config, Fp64, MontBackend, MontConfig, MontFp,
-    PrimeField,
+    AdditiveGroup, Field, Fp3, Fp3Config, Fp64, MontBackend, MontConfig, MontFp, PrimeField,
 };
 use ark_std::rand::{rngs::StdRng, Rng, SeedableRng};
 use divan::{black_box, counter::ItemsCount, Bencher};
 use whir::algebra::fields::{
-    goldilocks::{Acc, Acc2, Goldilocks, MODULUS},
-    Field64 as CustomF, Field64_2 as CustomF2, Field64_3 as CustomF3,
+    goldilocks::{
+        ext2::{sum_of_products, Acc2, Goldilocks2},
+        Acc, Goldilocks, MODULUS,
+    },
+    Field64 as CustomF, Field64_2 as ArkCustomF2, Field64_3 as CustomF3,
 };
 
 #[derive(MontConfig)]
@@ -18,28 +20,6 @@ use whir::algebra::fields::{
 #[small_subgroup_power = "1"]
 struct ArkGoldilocksConfig;
 type ArkF = Fp64<MontBackend<ArkGoldilocksConfig, 1>>;
-
-struct ArkF2Config;
-impl Fp2Config for ArkF2Config {
-    type Fp = ArkF;
-
-    const NONRESIDUE: Self::Fp = MontFp!("7");
-
-    const FROBENIUS_COEFF_FP2_C1: &'static [Self::Fp] =
-        &[MontFp!("1"), MontFp!("18446744069414584320")];
-}
-type ArkF2 = Fp2<ArkF2Config>;
-
-struct ArkF2OnCustomConfig;
-impl Fp2Config for ArkF2OnCustomConfig {
-    type Fp = CustomF;
-
-    const NONRESIDUE: Self::Fp = CustomF::new(7);
-
-    const FROBENIUS_COEFF_FP2_C1: &'static [Self::Fp] =
-        &[CustomF::new(1), CustomF::new(18_446_744_069_414_584_320)];
-}
-type ArkF2OnCustom = Fp2<ArkF2OnCustomConfig>;
 
 struct ArkF3Config;
 impl Fp3Config for ArkF3Config {
@@ -79,18 +59,6 @@ fn random_raw(seed: u64, len: usize) -> Vec<u64> {
 
 fn to_field<F: PrimeField>(raw: &[u64]) -> Vec<F> {
     raw.iter().map(|&x| F::from(x)).collect()
-}
-
-fn to_custom_f2(raw: &[u64]) -> Vec<CustomF2> {
-    raw.chunks_exact(2)
-        .map(|c| CustomF2::new(CustomF::from(c[0]), CustomF::from(c[1])))
-        .collect()
-}
-
-fn to_fp2<F: PrimeField, C: Fp2Config<Fp = F>>(raw: &[u64]) -> Vec<Fp2<C>> {
-    raw.chunks_exact(2)
-        .map(|c| Fp2::new(F::from(c[0]), F::from(c[1])))
-        .collect()
 }
 
 fn to_fp3<F: PrimeField, C: Fp3Config<Fp = F>>(raw: &[u64]) -> Vec<Fp3<C>> {
@@ -403,250 +371,6 @@ mod dot_product {
     }
 }
 
-mod fp2_add {
-    use super::*;
-
-    #[divan::bench]
-    fn custom(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(40, N * 2));
-        let b = to_custom_f2(&random_raw(41, N * 2));
-        let mut out = vec![CustomF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i] + b[i];
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn arkworks(bencher: Bencher) {
-        let a = to_fp2::<ArkF, ArkF2Config>(&random_raw(40, N * 2));
-        let b = to_fp2::<ArkF, ArkF2Config>(&random_raw(41, N * 2));
-        let mut out = vec![ArkF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i] + b[i];
-            }
-            black_box(&out);
-        });
-    }
-}
-
-mod fp2_sub {
-    use super::*;
-
-    #[divan::bench]
-    fn custom(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(40, N * 2));
-        let b = to_custom_f2(&random_raw(41, N * 2));
-        let mut out = vec![CustomF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i] - b[i];
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn arkworks(bencher: Bencher) {
-        let a = to_fp2::<ArkF, ArkF2Config>(&random_raw(40, N * 2));
-        let b = to_fp2::<ArkF, ArkF2Config>(&random_raw(41, N * 2));
-        let mut out = vec![ArkF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i] - b[i];
-            }
-            black_box(&out);
-        });
-    }
-}
-
-mod fp2_mul {
-    use super::*;
-
-    #[divan::bench]
-    fn custom(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(40, N * 2));
-        let b = to_custom_f2(&random_raw(41, N * 2));
-        let mut out = vec![CustomF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i] * b[i];
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn ark_fp2_on_custom(bencher: Bencher) {
-        let a = to_fp2::<CustomF, ArkF2OnCustomConfig>(&random_raw(40, N * 2));
-        let b = to_fp2::<CustomF, ArkF2OnCustomConfig>(&random_raw(41, N * 2));
-        let mut out = vec![ArkF2OnCustom::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i] * b[i];
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn arkworks(bencher: Bencher) {
-        let a = to_fp2::<ArkF, ArkF2Config>(&random_raw(40, N * 2));
-        let b = to_fp2::<ArkF, ArkF2Config>(&random_raw(41, N * 2));
-        let mut out = vec![ArkF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i] * b[i];
-            }
-            black_box(&out);
-        });
-    }
-}
-
-mod fp2_square {
-    use super::*;
-
-    #[divan::bench]
-    fn custom(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(42, N * 2));
-        let mut out = vec![CustomF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i].square();
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn ark_fp2_on_custom(bencher: Bencher) {
-        let a = to_fp2::<CustomF, ArkF2OnCustomConfig>(&random_raw(42, N * 2));
-        let mut out = vec![ArkF2OnCustom::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i].square();
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn arkworks(bencher: Bencher) {
-        let a = to_fp2::<ArkF, ArkF2Config>(&random_raw(42, N * 2));
-        let mut out = vec![ArkF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i].square();
-            }
-            black_box(&out);
-        });
-    }
-}
-
-mod fp2_inverse {
-    use super::*;
-
-    #[divan::bench]
-    fn custom(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(43, N * 2));
-        let mut out = vec![CustomF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i].inverse().unwrap();
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn arkworks(bencher: Bencher) {
-        let a = to_fp2::<ArkF, ArkF2Config>(&random_raw(43, N * 2));
-        let mut out = vec![ArkF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i].inverse().unwrap();
-            }
-            black_box(&out);
-        });
-    }
-}
-
-mod fp2_mul_base {
-    use super::*;
-
-    #[divan::bench]
-    fn custom(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(44, N * 2));
-        let s = to_field::<CustomF>(&random_raw(45, N));
-        let mut out = vec![CustomF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i].mul_by_base_prime_field(&s[i]);
-            }
-            black_box(&out);
-        });
-    }
-
-    #[divan::bench]
-    fn arkworks(bencher: Bencher) {
-        let a = to_fp2::<ArkF, ArkF2Config>(&random_raw(44, N * 2));
-        let s = to_field::<ArkF>(&random_raw(45, N));
-        let mut out = vec![ArkF2::ZERO; N];
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            for i in 0..N {
-                out[i] = a[i].mul_by_base_prime_field(&s[i]);
-            }
-            black_box(&out);
-        });
-    }
-}
-
-mod fp2_dot_product {
-    use super::*;
-
-    #[divan::bench]
-    fn custom_acc2(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(46, N * 2));
-        let b = to_custom_f2(&random_raw(47, N * 2));
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            let mut acc = Acc2::ZERO;
-            for (&x, &y) in a.iter().zip(&b) {
-                acc.add_product(x, y);
-            }
-            black_box(acc.reduce())
-        });
-    }
-
-    #[divan::bench]
-    fn custom_naive(bencher: Bencher) {
-        let a = to_custom_f2(&random_raw(46, N * 2));
-        let b = to_custom_f2(&random_raw(47, N * 2));
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            let mut acc = CustomF2::ZERO;
-            for (&x, &y) in a.iter().zip(&b) {
-                acc += x * y;
-            }
-            black_box(acc)
-        });
-    }
-
-    #[divan::bench]
-    fn arkworks(bencher: Bencher) {
-        let a = to_fp2::<ArkF, ArkF2Config>(&random_raw(46, N * 2));
-        let b = to_fp2::<ArkF, ArkF2Config>(&random_raw(47, N * 2));
-        bencher.counter(ItemsCount::new(N)).bench_local(|| {
-            let mut acc = ArkF2::ZERO;
-            for (&x, &y) in a.iter().zip(&b) {
-                acc += x * y;
-            }
-            black_box(acc)
-        });
-    }
-}
-
 mod fp3_mul {
     use super::*;
 
@@ -673,6 +397,91 @@ mod fp3_mul {
                 out[i] = a[i] * b[i];
             }
             black_box(&out);
+        });
+    }
+}
+
+/// Loops over [`Goldilocks2`], compared to the same loops through the `ark_ff` traits.
+mod ext2 {
+    use super::*;
+
+    type F = Goldilocks;
+    type EF = Goldilocks2;
+
+    fn base(seed: u64) -> Vec<F> {
+        random_raw(seed, N).into_iter().map(F::new).collect()
+    }
+
+    fn ext(seed: u64) -> Vec<EF> {
+        let coordinates = base(seed).into_iter().zip(base(seed + 1));
+        coordinates.map(|(c0, c1)| EF::new(c0, c1)).collect()
+    }
+
+    fn ark(values: Vec<EF>) -> Vec<ArkCustomF2> {
+        let ark = |x: EF| ArkCustomF2::new(CustomF(x.c0), CustomF(x.c1));
+        values.into_iter().map(ark).collect()
+    }
+
+    fn bench<R>(bencher: Bencher, f: impl FnMut() -> R) {
+        bencher.counter(ItemsCount::new(N)).bench_local(f);
+    }
+
+    #[divan::bench]
+    fn dot_custom(bencher: Bencher) {
+        let (a, b) = (ext(40), ext(42));
+        bench(bencher, || {
+            let sum: Acc2 = sum_of_products(black_box(&a), black_box(&b));
+            sum.reduce_u64()
+        });
+    }
+
+    #[divan::bench]
+    fn dot_ark(bencher: Bencher) {
+        let (a, b) = (ark(ext(40)), ark(ext(42)));
+        bench(bencher, || {
+            let terms = black_box(&a).iter().zip(black_box(&b));
+            terms.map(|(a, b)| *a * b).sum::<ArkCustomF2>()
+        });
+    }
+
+    #[divan::bench]
+    fn dot_base_custom(bencher: Bencher) {
+        let (a, b) = (ext(40), base(42));
+        bench(bencher, || {
+            let sum: Goldilocks2<Acc> = sum_of_products(black_box(&a), black_box(&b));
+            sum.reduce_u64()
+        });
+    }
+
+    #[divan::bench]
+    fn dot_base_ark(bencher: Bencher) {
+        let (a, b) = (ark(ext(40)), base(42));
+        bench(bencher, || {
+            let terms = black_box(&a).iter().zip(black_box(&b));
+            let terms = terms.map(|(a, b)| a.mul_by_base_prime_field(&CustomF(*b)));
+            terms.sum::<ArkCustomF2>()
+        });
+    }
+
+    #[divan::bench]
+    fn fold_custom(bencher: Bencher) {
+        let (mut a, b, w) = (ext(40), ext(42), ext(44)[0]);
+        bench(bencher, || {
+            let w = black_box(w);
+            for (a, &b) in black_box(&mut a).iter_mut().zip(black_box(&b)) {
+                *a = ((b - *a) * w + *a).reduce_u64();
+            }
+        });
+    }
+
+    #[divan::bench]
+    fn fold_ark(bencher: Bencher) {
+        let (mut a, b, w) = (ark(ext(40)), ark(ext(42)), ark(ext(44))[0]);
+        bench(bencher, || {
+            let w = black_box(w);
+            for (a, &b) in black_box(&mut a).iter_mut().zip(black_box(&b)) {
+                *a += w * (b - *a);
+            }
         });
     }
 }
