@@ -51,7 +51,7 @@ where
     Standard: Distribution<M::Source> + Distribution<M::Target>,
 {
     let n = config.witness_commitment().vector_size();
-    let ds = DomainSeparator::protocol(&config).instance(b"joint-two-sparse-forms");
+    let ds = DomainSeparator::protocol(&"joint-application").instance(b"joint-two-sparse-forms");
     let mut ps = ProverState::new_std(&ds);
     let mut left = vec![M::Source::ZERO; n];
     left[0] = M::Source::ONE;
@@ -92,9 +92,13 @@ where
     M::Source: ProverMessage,
     Standard: Distribution<M::Target>,
 {
-    let ds = DomainSeparator::protocol(&example.config).instance(b"joint-two-sparse-forms");
+    let ds = DomainSeparator::protocol(&"joint-application").instance(b"joint-two-sparse-forms");
     let mut vs = VerifierState::new_std(&ds, &example.proof);
-    let first = example.config.receive_first(&mut vs).map_err(|_| ())?;
+    let combined = example.config.combined();
+    let mut policy = *combined.params();
+    policy.size /= 2;
+    let verifier = JointOpeningConfig::<M>::try_new(&policy, combined.layout()).unwrap();
+    let first = verifier.receive_first(&mut vs).map_err(|_| ())?;
     assert_eq!(vs.prover_message::<Hash>().map_err(|_| ())?, Hash([7; 32]));
     let _ = vs.verifier_message::<[u8; 32]>();
     let joint = first.receive_second(&mut vs).map_err(|_| ())?;
@@ -173,4 +177,26 @@ fn altered_mask_root_is_rejected() {
     );
     example.proof.narg_string[0] ^= 1;
     rejects(|| verify(&example));
+}
+
+#[test]
+fn first_joint_challenge_binds_the_combined_layout() {
+    type M = Identity<Field256>;
+    let original = config::<M>(Mode::Standard, 4096, 2);
+    let mut layout = original.combined().layout().clone();
+    layout.final_rate += 1;
+    let mut policy = *original.combined().params();
+    policy.size = 4096;
+    let changed = JointOpeningConfig::<M>::try_new(&policy, &layout).unwrap();
+    let ds = DomainSeparator::protocol(&"joint-application").instance(b"shared");
+    let challenge = |config: &JointOpeningConfig<M>| {
+        let mut ps = ProverState::new_std(&ds);
+        let _ = config.commit_first(&mut ps, Buffer::from(vec![Field256::ONE; policy.size]));
+        let value = ps.verifier_message::<[u8; 32]>();
+        (ps.proof().narg_string, value)
+    };
+    let (root, first) = challenge(&original);
+    let (same_root, second) = challenge(&changed);
+    assert_eq!(root, same_root);
+    assert_ne!(first, second);
 }

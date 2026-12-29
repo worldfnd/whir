@@ -70,6 +70,7 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         Standard: Distribution<M::Target>,
         H: DuplexSpongeInterface<U = u8>,
     {
+        verify!(commitment.protocol_id == self.protocol_id());
         let reduced = reduce_verifier(self, vs, commitment, linear_forms, evaluations, None)?;
         self.verify_final_opening(vs, reduced)?;
         Ok(())

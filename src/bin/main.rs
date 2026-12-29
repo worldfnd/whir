@@ -211,7 +211,7 @@ where
     })
     .unwrap_or_else(|e| panic!("invalid parameters: {e:?}"));
 
-    let ds = DomainSeparator::protocol(&params)
+    let ds = DomainSeparator::protocol(&"whir-cli")
         .session(&format!("Example at {}:{}", file!(), line!()))
         .instance(&Empty);
 

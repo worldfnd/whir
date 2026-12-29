@@ -11,8 +11,8 @@ use crate::{
     buffer::{Buffer, BufferMath, BufferOps},
     protocols::irs_commit::{Commitment as IrsCommitment, Witness as IrsWitness},
     transcript::{
-        Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverState, VerificationResult,
-        VerifierState,
+        Codec, DomainSeparator, DuplexSpongeInit, DuplexSpongeInterface, ProverState,
+        VerificationResult, VerifierState,
     },
     whir::{
         params::ProtocolConfig,
@@ -53,12 +53,17 @@ pub enum CommittedState<M: Embedding> {
 #[must_use]
 #[derive(Clone, Debug)]
 pub struct Commitment<F: Field> {
+    pub(super) protocol_id: [u8; 64],
     pub(crate) irs: IrsCommitment,
     pub(crate) joint_masks: Option<IrsCommitment>,
     pub(super) mask_binding: Option<MaskBinding<F>>,
 }
 
 impl<M: Embedding + Default> ProtocolConfig<M> {
+    pub(super) fn protocol_id(&self) -> [u8; 64] {
+        DomainSeparator::protocol(&("whir/single/v1", self)).protocol_id
+    }
+
     /// Commit all masks, then the padded witness with overlaid prefixes.
     ///
     /// Section 5.3, “Overlaid masks instead of zk-encoding”: each source polynomial
@@ -78,6 +83,7 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
     {
         assert_eq!(witness.len(), self.params().size, "whir witness length");
 
+        ps.public_message(&self.protocol_id());
         witness.resize_zeroed(self.padded_vector_size());
         let mut initial_mask = Zeroizing::new(Vec::new());
         let joint_masks = self.joint_masks().map(|config| {
@@ -151,6 +157,8 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
         H: DuplexSpongeInterface<U = u8>,
         M::Target: Codec,
     {
+        let protocol_id = self.protocol_id();
+        vs.public_message(&protocol_id);
         let joint_masks = self
             .joint_masks()
             .map(|config| config.commit.receive_commitment(vs))
@@ -164,6 +172,7 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
             None => self.final_commit().receive_commitment(vs)?,
         };
         Ok(Commitment {
+            protocol_id,
             irs,
             joint_masks,
             mask_binding,

@@ -3,7 +3,7 @@ use std::f64::consts::LN_2;
 
 use ark_ff::Field;
 
-use super::{require, DecodingRegime, DeriveError, Mode, Params, Result};
+use super::{require, DecodingRegime, DeriveError, Mode, Result, SecurityParams};
 use crate::{
     algebra::{
         embedding::{Embedding, Identity},
@@ -165,7 +165,11 @@ pub(super) fn final_bits<F: Field>(
 }
 
 /// Zero-knowledge mode gets no grinding credit.
-pub(super) fn grind_to_at(spec: &Params, analytic: Bits, label: &'static str) -> Result<Pow> {
+pub(super) fn grind_to_at(
+    spec: &SecurityParams,
+    analytic: Bits,
+    label: &'static str,
+) -> Result<Pow> {
     let target = Bits::new(f64::from(spec.bits));
     if spec.mode.is_zk() {
         require(analytic >= target, label)?;

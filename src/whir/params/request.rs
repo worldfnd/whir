@@ -1,8 +1,13 @@
 //! User-facing parameter request: mode, decoding regime, security, sizes, and rate schedule.
 //! `ProtocolConfig::derive` turns a request into concrete round parameters.
 
+use std::fmt;
+
 use ordered_float::OrderedFloat;
-use serde::{Deserialize, Serialize};
+use serde::{
+    de::{Error, SeqAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
+};
 
 use crate::{
     algebra::embedding::Embedding, decoding::DecodingRegime, engines::EngineId, type_info::Typed,
@@ -70,10 +75,108 @@ impl RateSchedule {
     }
 }
 
-/// The serialized request is the only external configuration input.
+/// Verifier policy. Obtain this from the application independently of the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecurityParams {
+    pub mode: Mode,
+    pub regime: DecodingRegime,
+    pub bits: u32,
+    pub pow: u32,
+    pub hash: EngineId,
+    pub size: usize,
+}
+
+/// Prover preferences. These do not identify the protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchParams {
+    pub rate: u32,
+    pub folds: [usize; 2],
+    pub schedule: RateSchedule,
+}
+
+impl Params {
+    pub const fn split(self) -> (SecurityParams, SearchParams) {
+        let Self {
+            mode,
+            regime,
+            bits,
+            pow,
+            hash,
+            size,
+            rate,
+            folds,
+            schedule,
+        } = self;
+        (
+            SecurityParams {
+                mode,
+                regime,
+                bits,
+                pow,
+                hash,
+                size,
+            },
+            SearchParams {
+                rate,
+                folds,
+                schedule,
+            },
+        )
+    }
+}
+
+/// One folding block. Both fields are base-two logarithms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoundLayout {
+    /// Log inverse code rate.
+    pub rate: u32,
+    /// Number of sumcheck rounds before the next commitment.
+    pub folds: u32,
+}
+
+/// Public input shared by prover and verifier. Sizes follow from the policy and folds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layout {
+    #[serde(deserialize_with = "deserialize_rounds")]
+    pub rounds: Vec<RoundLayout>,
+    /// Log inverse rate of the unfolded terminal commitment.
+    pub final_rate: u32,
+}
+
+// Each block consumes at least one dimension. Bound allocation even for a
+// sequence with no length prefix or an untrusted size hint.
+fn deserialize_rounds<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<RoundLayout>, D::Error> {
+    struct Rounds;
+    impl<'de> Visitor<'de> for Rounds {
+        type Value = Vec<RoundLayout>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a bounded sequence of WHIR folding blocks")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut rounds = Vec::new();
+            while let Some(round) = seq.next_element()? {
+                if rounds.len() >= usize::BITS as usize - 1 {
+                    return Err(A::Error::custom("too many folding blocks"));
+                }
+                rounds.push(round);
+            }
+            Ok(rounds)
+        }
+    }
+    de.deserialize_seq(Rounds)
+}
+
+/// Serializable inputs for a trusted configuration. For an untrusted layout,
+/// use [`super::ProtocolConfig::try_new`] with the verifier's own policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, bound = "")]
 pub struct ProtocolSpec<M: Embedding> {
     pub embedding: Typed<M>,
-    pub params: Params,
+    pub params: SecurityParams,
+    pub layout: Layout,
 }

@@ -14,7 +14,7 @@ use crate::{
     buffer::{Buffer, BufferMath, BufferOps},
     decoding::DecodingRegime,
     hash,
-    transcript::{codecs::Empty, DomainSeparator, ProverState, VerifierState},
+    transcript::{codecs::Empty, DomainSeparator, ProverState, VerifierMessage, VerifierState},
     whir::params::{Mode, Params, RateSchedule},
 };
 
@@ -110,6 +110,7 @@ fn full_roundtrip(config: &ProtocolConfig<SmallEmbed>, num_claims: usize, seed: 
     let form_refs: Vec<&dyn LinearForm<SmallF>> =
         forms.iter().map(|f| f as &dyn LinearForm<SmallF>).collect();
 
+    let config = ProtocolConfig::<SmallEmbed>::try_new(config.params(), config.layout()).unwrap();
     let mut vs = VerifierState::new_std(&ds, &proof);
     let commitment = config.receive_commitment(&mut vs).unwrap();
     config
@@ -612,4 +613,66 @@ fn roundtrip_2_pow_20_three_claims_zk() {
 #[test]
 fn roundtrip_2_pow_20_three_claims_standard() {
     large_roundtrip(Mode::Standard, 1);
+}
+
+#[test]
+fn commitment_binds_policy_and_layout_before_the_first_challenge() {
+    let params = small_params(Mode::Standard, 4096);
+    let ds = make_ds("shared application transcript");
+    let challenge = |config: &ProtocolConfig<SmallEmbed>| {
+        let mut ps = ProverState::new_std(&ds);
+        let _ = config.commit(&mut ps, Buffer::ones(params.size));
+        let challenge = ps.verifier_message::<[u8; 32]>();
+        (ps.proof().narg_string, challenge)
+    };
+    let config = ProtocolConfig::<SmallEmbed>::derive(params).unwrap();
+    let (root, first) = challenge(&config);
+    let mut changed = config.layout().clone();
+    changed.final_rate += 1;
+    let mut policy = *config.params();
+    policy.pow += 1;
+    for other in [
+        ProtocolConfig::try_new(&policy, config.layout()).unwrap(),
+        ProtocolConfig::try_new(config.params(), &changed).unwrap(),
+    ] {
+        let (same_root, second) = challenge(&other);
+        assert_eq!(root, same_root);
+        assert_ne!(first, second);
+    }
+}
+
+#[test]
+fn verifier_rejects_a_config_change_after_receiving_the_commitment() {
+    let config = ProtocolConfig::<SmallEmbed>::derive(small_params(Mode::Standard, 4096)).unwrap();
+    let Proven {
+        proof,
+        ds,
+        forms,
+        values,
+        ..
+    } = build_and_prove(&config, 1, 1, "policy");
+    let mut policy = *config.params();
+    policy.pow += 1;
+    let other = ProtocolConfig::<SmallEmbed>::try_new(&policy, config.layout()).unwrap();
+    let mut vs = VerifierState::new_std(&ds, &proof);
+    let commitment = config.receive_commitment(&mut vs).unwrap();
+    assert_verify_rejected(|| other.verify(&mut vs, commitment, &[&forms[0]], &values));
+}
+
+#[test]
+fn adaptive_layout_roundtrips_without_search_preferences() {
+    for mode in [Mode::Standard, Mode::ZeroKnowledge] {
+        let params = Params {
+            schedule: RateSchedule::Adaptive(0.5.into()),
+            ..small_params(mode, 4096)
+        };
+        let (security, _) = params.split();
+        let prover = ProtocolConfig::<SmallEmbed>::derive(params).unwrap();
+        let mut bytes = Vec::new();
+        ciborium::into_writer(prover.layout(), &mut bytes).unwrap();
+        let layout = ciborium::from_reader(bytes.as_slice()).unwrap();
+        let verifier = ProtocolConfig::<SmallEmbed>::try_new(&security, &layout).unwrap();
+        assert_eq!(verifier, prover);
+        full_roundtrip(&prover, 1, 13, "adaptive public layout");
+    }
 }

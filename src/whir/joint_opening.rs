@@ -16,8 +16,8 @@ use crate::{
     buffer::{Buffer, BufferMath, BufferOps},
     protocols::irs_commit::{Commitment as IrsCommitment, Witness},
     transcript::{
-        Codec, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage, ProverState,
-        VerificationError, VerificationResult, VerifierState,
+        Codec, DomainSeparator, DuplexSpongeInit, DuplexSpongeInterface, ProverMessage,
+        ProverState, VerificationError, VerificationResult, VerifierState,
     },
 };
 
@@ -127,6 +127,10 @@ where
 }
 
 impl<M: Embedding + Default> JointOpeningConfig<M> {
+    fn protocol_id(&self) -> [u8; 64] {
+        DomainSeparator::protocol(&("whir/joint/v1", self)).protocol_id
+    }
+
     /// Commit every mask, then L with the first half of the initial masks; reserve the rest for R.
     /// Use the same transcript through both commitments and the joint opening.
     pub fn commit_first<H, R>(
@@ -140,6 +144,7 @@ impl<M: Embedding + Default> JointOpeningConfig<M> {
         R: DuplexSpongeInit<U = u8>,
         M::Target: Codec,
     {
+        ps.public_message(&self.protocol_id());
         let (masks, initial) = commit_masks(self, ps).unzip();
         let initial = initial.unwrap_or_default();
         let midpoint = initial.len() / 2;
@@ -176,6 +181,8 @@ impl<M: Embedding + Default> JointOpeningConfig<M> {
         H: DuplexSpongeInterface<U = u8>,
         M::Target: Codec,
     {
+        let protocol_id = self.protocol_id();
+        vs.public_message(&protocol_id);
         let masks = receive_masks(self, vs)?;
         let mask_binding = self
             .combined()
@@ -186,6 +193,7 @@ impl<M: Embedding + Default> JointOpeningConfig<M> {
         Ok(FirstCommitment {
             config: self,
             left: Commitment {
+                protocol_id,
                 irs,
                 joint_masks: masks,
                 mask_binding,
