@@ -37,8 +37,9 @@ pub struct Params {
     pub pow: u32,
     pub hash: EngineId,
     pub size: usize,
+    /// Starting log inverse rate for stepping and capped schedules.
     pub rate: u32,
-    /// Log2 folding factors for the first round and all later rounds.
+    /// First and later log folding factors for stepping and capped schedules.
     pub folds: [usize; 2],
     pub schedule: RateSchedule,
 }
@@ -47,12 +48,17 @@ pub struct Params {
 pub enum RateSchedule {
     Stepping,
     Capped(u32),
-    /// Weighted Pareto knee: zero favors proof size; one favors encoding work.
+    /// Select the initial and subsequent log inverse rates (1–20) and both
+    /// log folding factors (1–8), ignoring the supplied rate and folds.
+    /// Minimize the weighted geometric mean of estimated proving time and
+    /// expected proof bytes. Zero minimizes size and one minimizes time.
+    /// Size-focused choices can require large prover allocations.
     Adaptive(KneeWeight),
 }
 
 /// Clamp weights to `[0,1]`; NaN selects equal weighting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "f64")]
 pub struct KneeWeight(pub(super) OrderedFloat<f64>);
 
 impl From<f64> for KneeWeight {
@@ -87,7 +93,7 @@ pub struct SecurityParams {
     pub size: usize,
 }
 
-/// Prover preferences. These do not identify the protocol.
+/// Prover preferences. Adaptive search ignores `rate` and `folds`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchParams {
     pub rate: u32,

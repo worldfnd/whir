@@ -18,6 +18,16 @@ use crate::{
 };
 
 #[test]
+fn deserialized_adaptive_weights_stay_in_range() {
+    for value in [-1.0, 2.0, f64::NAN] {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(&value, &mut bytes).unwrap();
+        let weight: KneeWeight = ciborium::from_reader(bytes.as_slice()).unwrap();
+        assert_eq!(weight, KneeWeight::from(value));
+    }
+}
+
+#[test]
 fn adaptive_weight_preserves_normalization() {
     for (input, expected) in [
         (-1.0, 0.0),

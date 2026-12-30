@@ -146,7 +146,7 @@ Options:
       --hash <HASH>
           [default: Blake3]
       --schedule <SCHEDULE>
-          Rate schedule: `stepping`, `capped:<max log inv rate>`, or `adaptive:<knee weight>` [default: adaptive:0.5]
+          Choose `stepping`, `capped:<max log inv rate>`, or `adaptive:<time weight>`. Adaptive ignores -r, -i and -k [default: adaptive:0.5]
       --zk
           Run in zero-knowledge mode. Requires Johnson decoding
   -h, --help
@@ -167,7 +167,8 @@ Options:
 - `--decoding-regime` selects the soundness bound: `Unique`, `Johnson`, or `Capacity`.
 - `-f` sets the field: `Goldilocks1`, `Goldilocks2`, `Goldilocks3`, `Field128`, `Field192`, `Field256`.
 - `--hash` sets the Merkle tree hash: `Sha2`, `Sha3`, `Keccak`, `Blake3`.
-- `--schedule` sets the rate schedule: `stepping`, `capped:<max log inverse rate>`, or `adaptive:<knee weight in [0,1]>`.
+- `--schedule` accepts `stepping`, `capped:<max log inverse rate>`, or `adaptive:<time weight>`. Adaptive search chooses all rates and both folding factors, ignoring `-r`, `-i`, and `-k`.
+  The default `adaptive:0.5` minimizes the geometric mean of estimated proving time and expected proof size. Use `adaptive:0` to minimize expected bytes or `adaptive:1` to minimize estimated time. Size optimization can use substantial prover memory.
 - `--zk` runs the zero-knowledge mode. It requires `Johnson` decoding.
 
 ## Crate layout

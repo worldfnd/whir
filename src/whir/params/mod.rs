@@ -24,6 +24,7 @@ use crate::{
 };
 
 mod adaptive_rates;
+mod cost;
 mod derive;
 mod joint_opening;
 mod masks;
@@ -42,7 +43,7 @@ pub use request::{
     SecurityParams,
 };
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct RoundContext {
     size: usize,
     rate: u32,

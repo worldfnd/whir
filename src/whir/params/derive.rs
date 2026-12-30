@@ -60,7 +60,12 @@ impl Layout {
         search: &SearchParams,
     ) -> Result<Self> {
         spec.validate()?;
-        let mut contexts = round_layout::<M>(spec, search)?;
+        let mut contexts = match search.schedule {
+            RateSchedule::Adaptive(weight) => {
+                adaptive_rates::search::<M>(spec, weight.0.into_inner())?
+            }
+            _ => round_layout::<M>(spec, search)?,
+        };
         let last = contexts.pop().ok_or(DeriveError("missing terminal code"))?;
         Ok(Self {
             rounds: contexts
@@ -227,7 +232,10 @@ pub(super) fn terminal<'a, F: Field>(
     Ok(BasecaseConfig::new(code, sumcheck, pow))
 }
 
-fn padded_root<M: Embedding + Default>(spec: &SecurityParams, rate: u32) -> Result<RoundContext> {
+pub(super) fn padded_root<M: Embedding + Default>(
+    spec: &SecurityParams,
+    rate: u32,
+) -> Result<RoundContext> {
     let mut source = RoundContext {
         size: spec.size,
         rate,
@@ -244,7 +252,7 @@ fn padded_root<M: Embedding + Default>(spec: &SecurityParams, rate: u32) -> Resu
     Ok(source)
 }
 
-fn round_layout<M: Embedding + Default>(
+pub(super) fn round_layout<M: Embedding + Default>(
     spec: &SecurityParams,
     search: &SearchParams,
 ) -> Result<Vec<RoundContext>> {
@@ -290,18 +298,6 @@ fn round_layout<M: Embedding + Default>(
     }
     source.folds = 0;
     layout.push(source);
-    if let RateSchedule::Adaptive(knee_weight) = search.schedule {
-        if layout.len() > 1 {
-            let rates = adaptive_rates::plan_adaptive_rates::<M>(
-                spec,
-                knee_weight.0.into_inner(),
-                &layout,
-            )?;
-            for (context, rate) in layout.iter_mut().skip(1).zip(rates) {
-                context.rate = rate;
-            }
-        }
-    }
     Ok(layout)
 }
 
