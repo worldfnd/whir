@@ -1,213 +1,383 @@
-//! Enumerate feasible schedules with cached shared protocol construction.
+//! Prover-only search over initial rates, first and later folds, and per-round rates.
+//! Prefixes with the same remaining problem share a Pareto frontier. A lower
+//! bound on the suffix cost prunes prefixes that cannot beat a complete layout.
 
-use std::collections::HashMap;
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap},
+    iter::once,
+    ops::RangeInclusive,
+    rc::Rc,
+};
+
+use ark_ff::Field;
 
 use super::{
-    derive::{round, solve_irs, terminal},
-    embedding_degree,
-    masks::{checked_code, WitnessMaskConfig},
-    DeriveError, RoundContext, SecurityParams,
+    cost::{commit_cost, layout_cost, round_cost, terminal_cost, Cost},
+    derive::{padded_root, round_layout, solve_irs},
+    embedding_degree, DeriveError, RateSchedule, Result, RoundContext, SearchParams,
+    SecurityParams,
 };
 use crate::{
-    algebra::{
-        embedding::{Embedding, Identity},
-        fields::FieldWithSize,
-    },
-    protocols::irs_commit::Config as IrsConfig,
+    algebra::embedding::{Embedding, Identity},
+    protocols::matrix_commit::Encodable,
 };
 
-// Setup cost per encode call, calibrated from Apple Silicon traces.
-const ENCODE_FIXED_OVERHEAD: f64 = 4096.0;
-type Cost = [f64; 2];
-// Separate terminal and mask costs preserve the original addition order.
-type FinalCosts = (Cost, Option<Cost>);
-fn code_cost<M: Embedding>(code: &IrsConfig<M>) -> Cost {
-    let n = code.codeword_length() as f64;
-    let columns = code.num_messages() as f64;
-    let log_n = n.log2().max(1.0);
-    [
-        ENCODE_FIXED_OVERHEAD + n * log_n * columns,
-        code.in_domain_samples() as f64
-            * (columns * (M::Target::field_size_bits() / 8.0) + log_n * 32.0),
-    ]
+const MAX_FOLDS: u32 = 8;
+const MAX_RATE: u32 = 20;
+
+struct Label {
+    cost: Cost,
+    masks: usize,
+    context: RoundContext,
+    parent: Option<Rc<Self>>,
 }
 
-pub(super) fn plan_adaptive_rates<M: Embedding + Default>(
+impl Label {
+    fn dominates(&self, other: &Self) -> bool {
+        // NTT rounding can reduce the final query count when the mask payload grows.
+        self.masks == other.masks
+            && self.cost.time <= other.cost.time
+            && self.cost.size <= other.cost.size
+    }
+}
+
+/// Minimize `weight·log₂(time) + (1−weight)·log₂(size)` within the search limits.
+pub(super) fn search<M: Embedding + Default>(
     spec: &SecurityParams,
     weight: f64,
-    layout: &[RoundContext],
-) -> Result<Vec<u32>, DeriveError> {
-    let mut planner = Planner {
+) -> Result<Vec<RoundContext>> {
+    search_within::<M>(spec, weight, MAX_RATE, MAX_FOLDS)
+}
+
+/// [`search`] over inverse rates up to `max_rate` and folding factors up to `max_folds`.
+fn search_within<M: Embedding + Default>(
+    spec: &SecurityParams,
+    weight: f64,
+    max_rate: u32,
+    max_folds: u32,
+) -> Result<Vec<RoundContext>> {
+    // Start with a feasible fixed schedule inside the search limits, if one exists.
+    let seed = SearchParams {
+        rate: 1,
+        folds: [max_folds.min(4) as usize; 2],
+        schedule: RateSchedule::Capped(max_rate),
+    };
+    let best = round_layout::<M>(spec, &seed)
+        .ok()
+        .and_then(|layout| Some((layout_cost::<M>(spec, &layout)?.score(weight), layout)));
+    let mut search = Search {
         spec,
-        layout,
+        weight,
+        max_rate,
+        degree: embedding_degree::<M>().ok(),
+        bounds: HashMap::new(),
+        pending: BTreeMap::new(),
         rounds: HashMap::new(),
         finals: HashMap::new(),
-        path: Vec::new(),
-        frontier: Vec::new(),
-        seen: HashMap::new(),
+        best,
     };
-    planner.visit::<M>(layout[0].rate, [0.0; 2], 0);
-    pick_knee(planner.frontier, weight).ok_or(DeriveError(
-        "adaptive rate planner found no feasible schedule",
-    ))
-}
-
-struct Planner<'a> {
-    spec: &'a SecurityParams,
-    layout: &'a [RoundContext],
-    rounds: HashMap<(usize, u32, u32), Option<(Cost, usize)>>,
-    finals: HashMap<(u32, usize), Option<FinalCosts>>,
-    path: Vec<u32>,
-    frontier: Vec<(Vec<u32>, Cost)>,
-    seen: HashMap<(usize, u32, usize), Vec<Cost>>,
-}
-
-impl Planner<'_> {
-    fn visit<M: Embedding + Default>(&mut self, rate: u32, cost: Cost, masks: usize) {
-        let add = |a: Cost, b: Cost| [a[0] + b[0], a[1] + b[1]];
-        let index = self.path.len();
-        // An earlier prefix reached this state at no greater cost; its completions dominate ours.
-        let seen = self.seen.entry((index, rate, masks)).or_default();
-        if seen.iter().any(|s| s[0] <= cost[0] && s[1] <= cost[1]) {
-            return;
-        }
-        seen.push(cost);
-        let source = RoundContext {
-            rate,
-            ..self.layout[index]
+    for rate in 1..=max_rate {
+        let Ok(root) = padded_root::<M>(spec, rate) else {
+            continue;
         };
-        if index + 1 == self.layout.len() {
-            let final_cost = *self.finals.entry((rate, masks)).or_insert_with(|| {
-                terminal_cost::<M>(self.spec, &source, usize::from(index != 0), masks)
+        if let Ok(code) = solve_irs::<Identity<M::Target>>(spec, &root) {
+            search.finish::<M::Target>(commit_cost(&code), 0, root, None);
+        }
+        for folds in 1..=max_folds {
+            let source = RoundContext { folds, ..root };
+            let Ok(code) = solve_irs::<M>(spec, &source) else {
+                continue;
+            };
+            let root = Rc::new(Label {
+                cost: commit_cost(&code),
+                masks: 0,
+                context: source,
+                parent: None,
             });
-            if let Some((basecase, masks)) = final_cost {
-                let cost = add(cost, basecase);
-                let cost = masks.map_or(cost, |mask| add(cost, mask));
-                let dominates =
-                    |a: Cost, b: Cost| a[0] <= b[0] && a[1] <= b[1] && (a[0] < b[0] || a[1] < b[1]);
-                if !self
-                    .frontier
-                    .iter()
-                    .any(|(_, other)| dominates(*other, cost))
-                {
-                    self.frontier.retain(|(_, other)| !dominates(cost, *other));
-                    self.frontier.push((self.path.clone(), cost));
+            search.expand::<M>(&root, 1..=max_folds);
+        }
+    }
+    while let Some(((_, _, folds), groups)) = search.pending.pop_first() {
+        for label in groups.into_values().flatten() {
+            search.expand::<Identity<M::Target>>(&Rc::new(label), folds..=folds);
+        }
+    }
+    search
+        .best
+        .map(|(_, layout)| layout)
+        .ok_or(DeriveError("adaptive search found no feasible layout"))
+}
+
+type Frontiers = BTreeMap<usize, Vec<Label>>;
+type RoundKey = (RoundContext, RoundContext, bool);
+
+struct Search<'a> {
+    spec: &'a SecurityParams,
+    weight: f64,
+    max_rate: u32,
+    // Embedding degree of the initial commitment; zero-knowledge final masks lift by it.
+    degree: Option<usize>,
+    bounds: HashMap<RoundContext, Cost>,
+    // Labels awaiting expansion, largest vectors first.
+    pending: BTreeMap<(Reverse<usize>, u32, u32), Frontiers>,
+    rounds: HashMap<RoundKey, Option<(Cost, usize)>>,
+    finals: HashMap<(RoundContext, usize, bool), Option<Cost>>,
+    best: Option<(f64, Vec<RoundContext>)>,
+}
+
+impl Search<'_> {
+    fn step<M: Embedding + Default>(
+        &mut self,
+        source: RoundContext,
+        target: RoundContext,
+        first: bool,
+    ) -> Option<(Cost, usize)> {
+        let spec = self.spec;
+        *self
+            .rounds
+            .entry((source, target, first))
+            .or_insert_with(|| round_cost::<M>(spec, &source, &target, usize::from(!first)))
+    }
+
+    // Minimize each component independently. Omit all terminal costs except the
+    // revealed vector, so this bound is valid for every accumulated mask count.
+    fn remaining<F: Field>(&mut self, source: RoundContext) -> Cost {
+        if source.folds == 0 {
+            return Cost {
+                time: 0.0,
+                size: source.size as f64 * F::encoded_size() as f64,
+            };
+        }
+        if let Some(&bound) = self.bounds.get(&source) {
+            return bound;
+        }
+        let mut bound = Cost {
+            time: f64::INFINITY,
+            size: f64::INFINITY,
+        };
+        for rate in 1..=self.max_rate {
+            for folds in [0, source.folds] {
+                let target = RoundContext {
+                    size: source.size >> source.folds,
+                    rate,
+                    folds,
+                };
+                if let Some((step, _)) = self.step::<Identity<F>>(source, target, false) {
+                    let cost = step + self.remaining::<F>(target);
+                    bound.time = bound.time.min(cost.time);
+                    bound.size = bound.size.min(cost.size);
                 }
             }
-            return;
         }
-        // Search up to twice WHIR's canonical increment, in ascending order.
-        let end = rate.saturating_add(source.folds.saturating_sub(1).saturating_mul(2));
-        for next in rate..=end.min(20) {
-            let target = RoundContext {
-                rate: next,
-                ..self.layout[index + 1]
-            };
-            let round = *self.rounds.entry((index, rate, next)).or_insert_with(|| {
-                if index == 0 {
-                    round_cost::<M>(self.spec, &source, &target, index)
-                } else {
-                    round_cost::<Identity<M::Target>>(self.spec, &source, &target, index)
+        self.bounds.insert(source, bound);
+        bound
+    }
+
+    fn expand<M: Embedding + Default>(
+        &mut self,
+        label: &Rc<Label>,
+        next_folds: RangeInclusive<u32>,
+    ) {
+        let source = label.context;
+        let first = label.parent.is_none();
+        for rate in 1..=self.max_rate {
+            for folds in once(0).chain(next_folds.clone()) {
+                let target = RoundContext {
+                    size: source.size >> source.folds,
+                    rate,
+                    folds,
+                };
+                let Some((step, extra)) = self.step::<M>(source, target, first) else {
+                    continue;
+                };
+                let Some(masks) = label.masks.checked_add(extra) else {
+                    continue;
+                };
+                let cost = label.cost + step;
+                let bound = cost + self.remaining::<M::Target>(target);
+                // Allow for rounding when adding costs in reverse order.
+                if !bound.time.is_finite()
+                    || self
+                        .best
+                        .as_ref()
+                        .is_some_and(|(best, _)| bound.score(self.weight) > best + 1e-10)
+                {
+                    continue;
                 }
-            });
-            let Some((round, extra)) = round else {
-                continue;
-            };
-            let Some(masks) = masks.checked_add(extra) else {
-                continue;
-            };
-            self.path.push(next);
-            self.visit::<M>(next, add(cost, round), masks);
-            self.path.pop();
+                if folds == 0 {
+                    self.finish::<M::Target>(cost, masks, target, Some(label));
+                    continue;
+                }
+                let child = Label {
+                    cost,
+                    masks,
+                    context: target,
+                    parent: Some(Rc::clone(label)),
+                };
+                let frontier = self
+                    .pending
+                    .entry((Reverse(target.size), rate, folds))
+                    .or_default()
+                    .entry(masks)
+                    .or_default();
+                if !frontier.iter().any(|old| old.dominates(&child)) {
+                    frontier.retain(|old| !child.dominates(old));
+                    frontier.push(child);
+                }
+            }
         }
     }
-}
 
-fn round_cost<M: Embedding + Default>(
-    spec: &SecurityParams,
-    source: &RoundContext,
-    target: &RoundContext,
-    index: usize,
-) -> Option<(Cost, usize)> {
-    let source = solve_irs::<M>(spec, source).ok()?;
-    let target = solve_irs(spec, target).ok()?;
-    let round = round(spec, &source, &target, index).ok()?;
-    let masks = round.masks.map_or(Some(0), |mask| {
-        mask.num_coefficients()
-            .ok()?
-            .checked_add(2 * round.sumcheck.num_rounds() + 1)
-    })?;
-    Some((code_cost(&target), masks))
-}
-
-fn terminal_cost<M: Embedding + Default>(
-    spec: &SecurityParams,
-    context: &RoundContext,
-    incoming: usize,
-    masks: usize,
-) -> Option<FinalCosts> {
-    let code = solve_irs::<Identity<M::Target>>(spec, context).ok()?;
-    let _ = terminal(spec, &code, incoming).ok()?;
-    let cost = code_cost(&code);
-    if !spec.mode.is_zk() {
-        return Some((cost, None));
+    fn finish<F: Field>(
+        &mut self,
+        cost: Cost,
+        masks: usize,
+        context: RoundContext,
+        parent: Option<&Label>,
+    ) {
+        let (spec, degree) = (self.spec, self.degree);
+        let incoming = parent.is_some();
+        let Some(terminal) = *self
+            .finals
+            .entry((context, masks, incoming))
+            .or_insert_with(|| terminal_cost::<F>(spec, &context, incoming, masks, degree))
+        else {
+            return;
+        };
+        let total = cost + terminal;
+        let score = total.score(self.weight);
+        if self.best.as_ref().is_none_or(|(best, _)| score < *best) {
+            let mut layout = vec![context];
+            let mut ancestor = parent;
+            while let Some(label) = ancestor {
+                layout.push(label.context);
+                ancestor = label.parent.as_deref();
+            }
+            layout.reverse();
+            self.best = Some((score, layout));
+        }
     }
-    let payload = masks.checked_add(
-        WitnessMaskConfig::for_code(&code, incoming)
-            .and_then(WitnessMaskConfig::num_coefficients)
-            .ok()?,
-    )?;
-    let degree = if incoming == 0 {
-        1
-    } else {
-        embedding_degree::<M>().ok()?
-    };
-    let masks = checked_code(spec, payload, degree, &code).ok()?;
-    let mut mask_cost = code_cost(&masks);
-    mask_cost[1] += masks.vector_size() as f64 * (M::Target::field_size_bits() / 8.0);
-    Some((cost, Some(mask_cost)))
-}
-
-// Weighted distance from per-axis minima in log space; equal scores keep enumeration order.
-fn pick_knee(frontier: Vec<(Vec<u32>, Cost)>, weight: f64) -> Option<Vec<u32>> {
-    let logs: Vec<_> = frontier
-        .into_iter()
-        .map(|(rates, [encode, proof])| (rates, encode.max(1.0).log2(), proof.max(1.0).log2()))
-        .collect();
-    let min_e = logs.iter().map(|f| f.1).fold(f64::INFINITY, f64::min);
-    let min_p = logs.iter().map(|f| f.2).fold(f64::INFINITY, f64::min);
-    let score =
-        |e: f64, p: f64| weight * (e - min_e).powi(2) + (1.0 - weight) * (p - min_p).powi(2);
-    logs.into_iter()
-        .min_by(|a, b| {
-            score(a.1, a.2)
-                .partial_cmp(&score(b.1, b.2))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|candidate| candidate.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        algebra::{embedding::Identity, fields::Field64_2},
-        test_utils::assert_close,
-        whir::params::tests::code,
+        algebra::{
+            embedding::Basefield,
+            fields::{Field192, Field64_2},
+        },
+        decoding::DecodingRegime,
+        hash::BLAKE3,
+        whir::params::Mode,
     };
 
     #[test]
-    fn shared_mask_tree_counts_both_columns_and_one_query_path() {
-        let single = code::<Identity<Field64_2>>(128, 1, 0.25, 1);
-        let shared = code::<Identity<Field64_2>>(128, 1, 0.25, 2);
-        let single_cost = code_cost(&single);
-        let shared_cost = code_cost(&shared);
-        assert_close(shared_cost[0], 2.0 * single_cost[0] - ENCODE_FIXED_OVERHEAD);
-        assert_close(
-            shared_cost[1],
-            single_cost[1]
-                + shared.in_domain_samples() as f64 * (Field64_2::field_size_bits() / 8.0),
-        );
-        assert!(shared_cost[1] < 2.0 * single_cost[1]);
+    fn larger_mask_payload_can_reduce_final_proof_size() {
+        let spec = SecurityParams {
+            mode: Mode::ZeroKnowledge,
+            regime: DecodingRegime::Johnson,
+            bits: 40,
+            pow: 0,
+            hash: BLAKE3,
+            size: 4096,
+        };
+        let context = RoundContext {
+            size: 128,
+            rate: 6,
+            folds: 1,
+        };
+        let target = RoundContext {
+            size: 64,
+            rate: 4,
+            folds: 0,
+        };
+        let (_, extra) = round_cost::<Identity<Field192>>(&spec, &context, &target, 1).unwrap();
+        // The common suffix puts the joint mask vector on either side of 128 elements.
+        let prefix = |masks| Label {
+            cost: Cost::default(),
+            masks: masks - extra,
+            context,
+            parent: None,
+        };
+        let smaller = prefix(81);
+        let larger = prefix(82);
+        let finish = |label: &Label| {
+            terminal_cost::<Field192>(&spec, &target, true, label.masks + extra, Some(1))
+                .unwrap()
+                .size
+        };
+        assert!(finish(&larger) < finish(&smaller));
+        assert!(!smaller.dominates(&larger));
+    }
+
+    const RATES: u32 = 2;
+    const FOLDS: u32 = 3;
+
+    /// Every layout in the search space, by explicit recursion.
+    fn layouts(prefix: &mut Vec<RoundContext>, rest: u32, out: &mut Vec<Vec<RoundContext>>) {
+        let source = *prefix.last().unwrap();
+        let size = source.size >> source.folds;
+        if size == 0 {
+            return;
+        }
+        for rate in 1..=RATES {
+            for folds in [rest, 0] {
+                prefix.push(RoundContext { size, rate, folds });
+                if folds == 0 {
+                    out.push(prefix.clone());
+                } else {
+                    layouts(prefix, rest, out);
+                }
+                prefix.pop();
+            }
+        }
+    }
+
+    #[test]
+    fn search_matches_exhaustive_minimum() {
+        type M = Basefield<Field64_2>;
+        for mode in [Mode::Standard, Mode::ZeroKnowledge] {
+            let spec = SecurityParams {
+                mode,
+                regime: DecodingRegime::Johnson,
+                bits: 40,
+                pow: 10,
+                hash: BLAKE3,
+                size: 1 << 12,
+            };
+            let mut all = Vec::new();
+            for rate in 1..=RATES {
+                let root = padded_root::<M>(&spec, rate).unwrap();
+                all.push(vec![root]);
+                for (first, rest) in (1..=FOLDS).flat_map(|f| (1..=FOLDS).map(move |r| (f, r))) {
+                    layouts(
+                        &mut vec![RoundContext {
+                            folds: first,
+                            ..root
+                        }],
+                        rest,
+                        &mut all,
+                    );
+                }
+            }
+            let costs: Vec<_> = all
+                .iter()
+                .filter_map(|layout| layout_cost::<M>(&spec, layout))
+                .collect();
+            for weight in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let best = costs
+                    .iter()
+                    .map(|cost| cost.score(weight))
+                    .fold(f64::INFINITY, f64::min);
+                let layout = search_within::<M>(&spec, weight, RATES, FOLDS).unwrap();
+                let found = layout_cost::<M>(&spec, &layout).unwrap().score(weight);
+                assert!(
+                    (found - best).abs() < 1e-9,
+                    "{mode:?} {weight}: {found} vs {best}"
+                );
+            }
+        }
     }
 }

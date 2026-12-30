@@ -60,7 +60,7 @@ struct Args {
     #[arg(long = "hash", default_value = "Blake3")]
     hash: AvailableHash,
 
-    /// Rate schedule: `stepping`, `capped:<max log inv rate>`, or `adaptive:<knee weight>`.
+    /// Choose `stepping`, `capped:<max log inv rate>`, or `adaptive:<time weight>`. Adaptive ignores -r, -i and -k.
     #[arg(long = "schedule", default_value = "adaptive:0.5", value_parser = parse_schedule)]
     schedule: RateSchedule,
 
@@ -151,7 +151,7 @@ fn parse_schedule(s: &str) -> Result<RateSchedule, String> {
         Some(("adaptive", weight)) => weight
             .parse::<f64>()
             .map(|w| RateSchedule::Adaptive(KneeWeight::from(w)))
-            .map_err(|e| format!("invalid knee weight: {e}")),
+            .map_err(|e| format!("invalid time weight: {e}")),
         _ => Err(format!(
             "invalid schedule: {s}, options are: stepping, capped:<u32>, adaptive:<f64>"
         )),
