@@ -222,16 +222,13 @@ fn standard_round_equations_and_layout() {
 
 #[test]
 fn grinding_respects_fractional_targets_and_mode() {
-    let spec = Params {
+    let spec = SecurityParams {
         mode: Mode::Standard,
         regime: Johnson,
         bits: 80,
         pow: 60,
         hash: BLAKE3,
         size: 256,
-        rate: 2,
-        folds: [2, 2],
-        schedule: RateSchedule::Stepping,
     };
     for analytic in [20.3422, 35.623_375_386_491_45] {
         let pow = grind_to_at(&spec, Bits::new(analytic), "test").unwrap();
@@ -239,9 +236,9 @@ fn grinding_respects_fractional_targets_and_mode() {
         assert!(f64::from(pow.difficulty()) <= 60.0);
     }
     for (spec, bound) in [
-        (Params { pow: 59, ..spec }, 20.3422),
+        (SecurityParams { pow: 59, ..spec }, 20.3422),
         (
-            Params {
+            SecurityParams {
                 mode: Mode::ZeroKnowledge,
                 ..spec
             },

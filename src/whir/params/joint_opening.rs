@@ -5,7 +5,7 @@ use serde::Serialize;
 use crate::{
     algebra::embedding::Embedding,
     protocols::irs_commit::Config,
-    whir::params::{DeriveError, Params, ProtocolConfig},
+    whir::params::{DeriveError, Layout, Params, ProtocolConfig, SecurityParams},
 };
 
 /// Parameters for two equally sized witnesses committed separately and opened together.
@@ -16,6 +16,7 @@ pub struct JointOpeningConfig<M: Embedding> {
     /// Protocol parameters for the concatenated witnesses, including the selector and shared masks.
     combined: ProtocolConfig<M>,
     /// IRS parameters for each witness: half the combined source columns at the same polynomial length.
+    #[serde(skip)]
     witness_commitment: Config<M>,
 }
 
@@ -37,7 +38,21 @@ impl<M: Embedding + Default> JointOpeningConfig<M> {
         params.folds[0] = params.folds[0]
             .checked_add(1)
             .ok_or(DeriveError("dimension overflow"))?;
-        let combined = ProtocolConfig::derive(params)?;
+        Self::from_combined(ProtocolConfig::derive(params)?)
+    }
+
+    /// Validate a combined public layout against the policy for one witness.
+    /// The first block includes the selector fold.
+    pub fn try_new(security: &SecurityParams, layout: &Layout) -> Result<Self, DeriveError> {
+        let mut combined = *security;
+        combined.size = security
+            .size
+            .checked_mul(2)
+            .ok_or(DeriveError("dimension overflow"))?;
+        Self::from_combined(ProtocolConfig::try_new(&combined, layout)?)
+    }
+
+    fn from_combined(combined: ProtocolConfig<M>) -> Result<Self, DeriveError> {
         if combined.params().size != combined.padded_vector_size() {
             return Err(DeriveError("unsupported joint opening layout"));
         }

@@ -37,7 +37,10 @@ pub use joint_opening::JointOpeningConfig;
 type Result<T> = std::result::Result<T, DeriveError>;
 
 pub use masks::{JointMaskConfig, WitnessMaskConfig};
-pub use request::{KneeWeight, Mode, Params, ProtocolSpec, RateSchedule};
+pub use request::{
+    KneeWeight, Layout, Mode, Params, ProtocolSpec, RateSchedule, RoundLayout, SearchParams,
+    SecurityParams,
+};
 
 #[derive(Debug, Clone, Copy)]
 struct RoundContext {
@@ -47,9 +50,11 @@ struct RoundContext {
 }
 
 /// Each IRS configuration occurs once. The last target is the final commitment.
-/// Serialized with its derived values, so the protocol id binds them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(remote = "Self", deny_unknown_fields, bound = "")]
+///
+/// Only the embedding, verifier policy and layout are serialized. Deserialize
+/// trusted configurations only. For prover-supplied layouts use [`Self::try_new`]
+/// with an independently chosen security policy.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtocolConfig<M: Embedding> {
     request: ProtocolSpec<M>,
     first: Option<IrsConfig<M>>,
@@ -59,27 +64,28 @@ pub struct ProtocolConfig<M: Embedding> {
 
 impl<M: Embedding> Serialize for ProtocolConfig<M> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        Self::serialize(self, serializer)
+        self.request.serialize(serializer)
     }
 }
 
 impl<'de, M: Embedding + Default> Deserialize<'de> for ProtocolConfig<M> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        let shipped = Self::deserialize(deserializer)?;
-        if shipped.request.embedding.0 != M::default() {
+        let shipped = ProtocolSpec::<M>::deserialize(deserializer)?;
+        if shipped.embedding.0 != M::default() {
             return Err(serde::de::Error::custom(
                 "configuration requires the default embedding",
             ));
         }
-        let derived = Self::derive(shipped.request.params).map_err(serde::de::Error::custom)?;
-        (derived == shipped).then_some(derived).ok_or_else(|| {
-            serde::de::Error::custom("configuration derives differently on this machine")
-        })
+        Self::try_new(&shipped.params, &shipped.layout).map_err(serde::de::Error::custom)
     }
 }
 
 impl<M: Embedding> ProtocolConfig<M> {
-    pub const fn params(&self) -> &Params {
+    pub const fn layout(&self) -> &Layout {
+        &self.request.layout
+    }
+
+    pub const fn params(&self) -> &SecurityParams {
         &self.request.params
     }
 

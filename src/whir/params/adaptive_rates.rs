@@ -6,7 +6,7 @@ use super::{
     derive::{round, solve_irs, terminal},
     embedding_degree,
     masks::{checked_code, WitnessMaskConfig},
-    DeriveError, Params, RoundContext,
+    DeriveError, RoundContext, SecurityParams,
 };
 use crate::{
     algebra::{
@@ -33,7 +33,7 @@ fn code_cost<M: Embedding>(code: &IrsConfig<M>) -> Cost {
 }
 
 pub(super) fn plan_adaptive_rates<M: Embedding + Default>(
-    spec: &Params,
+    spec: &SecurityParams,
     weight: f64,
     layout: &[RoundContext],
 ) -> Result<Vec<u32>, DeriveError> {
@@ -46,14 +46,14 @@ pub(super) fn plan_adaptive_rates<M: Embedding + Default>(
         frontier: Vec::new(),
         seen: HashMap::new(),
     };
-    planner.visit::<M>(spec.rate, [0.0; 2], 0);
+    planner.visit::<M>(layout[0].rate, [0.0; 2], 0);
     pick_knee(planner.frontier, weight).ok_or(DeriveError(
         "adaptive rate planner found no feasible schedule",
     ))
 }
 
 struct Planner<'a> {
-    spec: &'a Params,
+    spec: &'a SecurityParams,
     layout: &'a [RoundContext],
     rounds: HashMap<(usize, u32, u32), Option<(Cost, usize)>>,
     finals: HashMap<(u32, usize), Option<FinalCosts>>,
@@ -124,7 +124,7 @@ impl Planner<'_> {
 }
 
 fn round_cost<M: Embedding + Default>(
-    spec: &Params,
+    spec: &SecurityParams,
     source: &RoundContext,
     target: &RoundContext,
     index: usize,
@@ -141,7 +141,7 @@ fn round_cost<M: Embedding + Default>(
 }
 
 fn terminal_cost<M: Embedding + Default>(
-    spec: &Params,
+    spec: &SecurityParams,
     context: &RoundContext,
     incoming: usize,
     masks: usize,

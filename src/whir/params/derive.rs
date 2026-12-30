@@ -4,9 +4,9 @@ use security::{grind_to_at, round_bits, standard_ood_bits};
 use thiserror::Error;
 
 use super::{
-    adaptive_rates, embedding_degree, masks, require, security, DecodingRegime, Params,
-    ProtocolConfig, ProtocolSpec, RateSchedule, Result, RoundConfig, RoundContext,
-    WitnessMaskConfig,
+    adaptive_rates, embedding_degree, masks, require, security, DecodingRegime, Layout, Params,
+    ProtocolConfig, ProtocolSpec, RateSchedule, Result, RoundConfig, RoundContext, RoundLayout,
+    SearchParams, SecurityParams, WitnessMaskConfig,
 };
 use crate::{
     algebra::embedding::{Embedding, Identity},
@@ -39,17 +39,80 @@ impl From<IrsParamsError> for DeriveError {
     }
 }
 
-impl<M: Embedding + Default> ProtocolConfig<M> {
-    pub fn derive(spec: Params) -> Result<Self> {
+impl SecurityParams {
+    fn validate(&self) -> Result<()> {
         require(
-            !spec.mode.is_zk() || spec.regime == DecodingRegime::Johnson,
+            !self.mode.is_zk() || self.regime == DecodingRegime::Johnson,
             "zero-knowledge mode requires Johnson decoding",
         )?;
-        let layout = round_layout::<M>(&spec)?;
-        Self::build(&spec, &layout)
+        require(
+            self.size.is_power_of_two(),
+            "vector length must be a power of two",
+        )
+    }
+}
+
+impl Layout {
+    /// Select a candidate on the prover. Validate it with [`ProtocolConfig::try_new`]
+    /// before sharing it. The verifier never needs search preferences.
+    pub fn select<M: Embedding + Default>(
+        spec: &SecurityParams,
+        search: &SearchParams,
+    ) -> Result<Self> {
+        spec.validate()?;
+        let mut contexts = round_layout::<M>(spec, search)?;
+        let last = contexts.pop().ok_or(DeriveError("missing terminal code"))?;
+        Ok(Self {
+            rounds: contexts
+                .into_iter()
+                .map(|ctx| RoundLayout {
+                    rate: ctx.rate,
+                    folds: ctx.folds,
+                })
+                .collect(),
+            final_rate: last.rate,
+        })
     }
 
-    pub(super) fn build(spec: &Params, layout: &[RoundContext]) -> Result<Self> {
+    fn contexts<M: Embedding + Default>(&self, spec: &SecurityParams) -> Result<Vec<RoundContext>> {
+        require(
+            self.rounds.len() < usize::BITS as usize,
+            "too many folding blocks",
+        )?;
+        require(
+            self.final_rate > 0 && self.rounds.iter().all(|r| r.rate > 0),
+            "inverse rates must be positive",
+        )?;
+        let rate = self.rounds.first().map_or(self.final_rate, |r| r.rate);
+        let mut size = padded_root::<M>(spec, rate)?.size;
+        let mut contexts = Vec::with_capacity(self.rounds.len() + 1);
+        for &RoundLayout { rate, folds } in &self.rounds {
+            require(folds > 0 && folds <= size.ilog2(), "invalid folding factor")?;
+            contexts.push(RoundContext { size, rate, folds });
+            size >>= folds;
+        }
+        contexts.push(RoundContext {
+            size,
+            rate: self.final_rate,
+            folds: 0,
+        });
+        Ok(contexts)
+    }
+}
+
+impl<M: Embedding + Default> ProtocolConfig<M> {
+    /// Select and validate a layout on the prover.
+    pub fn derive(params: Params) -> Result<Self> {
+        let (security, search) = params.split();
+        let layout = Layout::select::<M>(&security, &search)?;
+        Self::try_new(&security, &layout)
+    }
+
+    /// Reconstruct all commitments and check every round against the local
+    /// verifier policy. This path does not invoke parameter search.
+    pub fn try_new(spec: &SecurityParams, public: &Layout) -> Result<Self> {
+        spec.validate()?;
+        let layout = public.contexts::<M>(spec)?;
         let has_rounds = layout.len() > 1;
         let targets = layout
             .iter()
@@ -63,6 +126,7 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
             request: ProtocolSpec {
                 embedding: Typed::new(M::default()),
                 params: *spec,
+                layout: public.clone(),
             },
             first,
             targets,
@@ -101,7 +165,7 @@ impl<M: Embedding + Default> ProtocolConfig<M> {
 }
 
 pub(super) fn round<'a, M: Embedding>(
-    spec: &Params,
+    spec: &SecurityParams,
     source: &'a IrsConfig<M>,
     target: &'a IrsConfig<Identity<M::Target>>,
     index: usize,
@@ -145,7 +209,7 @@ pub(super) fn round<'a, M: Embedding>(
 }
 
 pub(super) fn terminal<'a, F: Field>(
-    spec: &Params,
+    spec: &SecurityParams,
     code: &'a IrsConfig<Identity<F>>,
     incoming: usize,
 ) -> Result<BasecaseConfig<'a, F>> {
@@ -163,19 +227,10 @@ pub(super) fn terminal<'a, F: Field>(
     Ok(BasecaseConfig::new(code, sumcheck, pow))
 }
 
-fn round_layout<M: Embedding + Default>(spec: &Params) -> Result<Vec<RoundContext>> {
-    if !spec.size.is_power_of_two() {
-        return Err(DeriveError("vector length must be a power of two"));
-    }
-    if spec.folds.contains(&0) {
-        return Err(DeriveError("folding factors must be positive"));
-    }
-    if spec.rate == 0 || matches!(spec.schedule, RateSchedule::Capped(0)) {
-        return Err(DeriveError("inverse rates must be positive"));
-    }
+fn padded_root<M: Embedding + Default>(spec: &SecurityParams, rate: u32) -> Result<RoundContext> {
     let mut source = RoundContext {
         size: spec.size,
-        rate: spec.rate,
+        rate,
         folds: 0,
     };
     if spec.mode.is_zk() {
@@ -186,17 +241,31 @@ fn round_layout<M: Embedding + Default>(spec: &Params) -> Result<Vec<RoundContex
                 .ok_or(DeriveError("dimension overflow"))?;
         }
     }
+    Ok(source)
+}
+
+fn round_layout<M: Embedding + Default>(
+    spec: &SecurityParams,
+    search: &SearchParams,
+) -> Result<Vec<RoundContext>> {
+    if search.folds.contains(&0) {
+        return Err(DeriveError("folding factors must be positive"));
+    }
+    if search.rate == 0 || matches!(search.schedule, RateSchedule::Capped(0)) {
+        return Err(DeriveError("inverse rates must be positive"));
+    }
+    let mut source = padded_root::<M>(spec, search.rate)?;
     // An oversized initial fold selects the basecase, as in the original layout.
-    source.folds = u32::try_from(spec.folds[0]).unwrap_or(u32::MAX);
+    source.folds = u32::try_from(search.folds[0]).unwrap_or(u32::MAX);
     let mut layout = Vec::new();
     while let Some(remaining) = (source.size.ilog2() as usize).checked_sub(source.folds as usize) {
-        let next_folding = spec.folds[1];
+        let next_folding = search.folds[1];
         if !spec.mode.is_zk() && remaining < next_folding {
             break;
         }
         let mut target = RoundContext {
             size: 1usize << remaining,
-            rate: spec.schedule.step(source.rate, source.folds),
+            rate: search.schedule.step(source.rate, source.folds),
             folds: u32::try_from(next_folding).map_err(|_| DeriveError("dimension overflow"))?,
         };
         if spec.mode.is_zk() {
@@ -221,7 +290,7 @@ fn round_layout<M: Embedding + Default>(spec: &Params) -> Result<Vec<RoundContex
     }
     source.folds = 0;
     layout.push(source);
-    if let RateSchedule::Adaptive(knee_weight) = spec.schedule {
+    if let RateSchedule::Adaptive(knee_weight) = search.schedule {
         if layout.len() > 1 {
             let rates = adaptive_rates::plan_adaptive_rates::<M>(
                 spec,
@@ -237,7 +306,7 @@ fn round_layout<M: Embedding + Default>(spec: &Params) -> Result<Vec<RoundContex
 }
 
 fn mask_fits<M: Embedding + Default>(
-    spec: &Params,
+    spec: &SecurityParams,
     context: &RoundContext,
     incoming: usize,
 ) -> Result<bool> {
@@ -251,7 +320,7 @@ fn mask_fits<M: Embedding + Default>(
 /// Standard WHIR repeats OOD samples to reach the full `spec.bits` target
 /// analytically (with no PoW credit, since `code_switch` grinds after OOD answers).
 pub(super) fn solve_t_ood<M: Embedding>(
-    spec: &Params,
+    spec: &SecurityParams,
     source: &IrsConfig<M>,
     target: &IrsConfig<Identity<M::Target>>,
 ) -> Result<usize> {
@@ -262,7 +331,7 @@ pub(super) fn solve_t_ood<M: Embedding>(
 
 /// Encode the supplied vector without appending randomness.
 pub(super) fn solve_irs<M: Embedding + Default>(
-    spec: &Params,
+    spec: &SecurityParams,
     ctx: &RoundContext,
 ) -> Result<IrsConfig<M>> {
     solve_with_num_vectors(spec, ctx, 1)
@@ -270,7 +339,7 @@ pub(super) fn solve_irs<M: Embedding + Default>(
 
 /// Encode equal-length vectors in one commitment with shared query paths.
 pub(super) fn solve_with_num_vectors<M: Embedding + Default>(
-    spec: &Params,
+    spec: &SecurityParams,
     ctx: &RoundContext,
     num_vectors: usize,
 ) -> Result<IrsConfig<M>> {

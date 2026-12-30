@@ -6,7 +6,7 @@ use ark_ff::Field;
 use super::{
     derive::solve_with_num_vectors,
     security::{final_bits, grind_to_at},
-    DeriveError, Params, Result, RoundContext,
+    DeriveError, Result, RoundContext, SecurityParams,
 };
 use crate::{
     algebra::embedding::{Embedding, Identity},
@@ -56,7 +56,7 @@ pub struct JointMaskConfig<F: Field> {
 
 /// Reserve queries at rate 1/16, then use actual NTT-rounded queries for the blinder.
 pub(super) fn joint_code<F: Field>(
-    spec: &Params,
+    spec: &SecurityParams,
     sumchecks: &[usize],
     witnesses: &[usize],
     final_commit: &IrsConfig<Identity<F>>,
@@ -104,7 +104,7 @@ pub(super) fn joint_code<F: Field>(
 
 /// Construction and adaptive search share commitment sizing and all final-opening bounds.
 pub(super) fn checked_code<F: Field>(
-    spec: &Params,
+    spec: &SecurityParams,
     payload: usize,
     degree: usize,
     final_commit: &IrsConfig<Identity<F>>,

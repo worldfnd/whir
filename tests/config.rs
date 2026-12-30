@@ -26,15 +26,18 @@ fn rejects_malformed_requests_and_embedding_changes() {
         regime: whir::DecodingRegime::Johnson,
         pow: 0,
         hash: whir::hash::BLAKE3,
-        size: 8,
+        size: 64,
         rate: 2,
         folds: [2, 2],
         schedule: RateSchedule::Stepping,
     })
     .unwrap();
     let original = serde_json::to_value(&config).unwrap();
-    assert_eq!(original.as_object().unwrap().len(), 4);
-    assert_eq!(original["request"]["params"]["mode"], json!("Standard"));
+    assert_eq!(
+        serde_json::from_value::<Config>(original.clone()).unwrap(),
+        config
+    );
+    assert_eq!(original["params"]["mode"], json!("Standard"));
     assert!(
         serde_json::from_value::<ProtocolConfig<Identity<Field64_3>>>(original.clone()).is_err()
     );
@@ -53,7 +56,7 @@ fn rejects_malformed_requests_and_embedding_changes() {
         rejects(&input);
     }
     let mut input = original.clone();
-    input["targets"].as_array_mut().unwrap().pop();
+    input["layout"]["rounds"] = json!(vec![json!({"rate": 1, "folds": 1}); usize::BITS as usize]);
     rejects(&input);
     for (pointer, invalid) in [
         ("/embedding", Value::Null),
@@ -63,28 +66,30 @@ fn rejects_malformed_requests_and_embedding_changes() {
         ("/params/size", json!(0)),
         ("/params/size", json!(3)),
         ("/params/size", json!(usize::MAX)),
-        ("/params/rate", json!(0)),
-        ("/params/rate", json!(u32::MAX)),
-        ("/params/folds", json!([0, 2])),
-        ("/params/folds", json!([2, 0])),
-        ("/params/schedule", json!({"Capped": 0})),
+        ("/layout/final_rate", json!(0)),
+        ("/layout/final_rate", json!(u32::MAX)),
+        ("/layout/rounds/0/rate", json!(0)),
+        ("/layout/rounds/0/folds", json!(0)),
+        ("/layout/rounds/0/folds", json!(u32::MAX)),
+        ("/layout/rounds/1/folds", json!(5)),
         ("/params/bits", json!(u32::MAX)),
         ("/params/hash", json!([])),
     ] {
         let mut input = original.clone();
-        *input.pointer_mut(&format!("/request{pointer}")).unwrap() = invalid;
+        *input.pointer_mut(pointer).unwrap() = invalid;
         rejects(&input);
     }
     for regime in ["Unique", "Capacity"] {
         let mut input = original.clone();
-        input["request"]["params"]["mode"] = json!(Mode::ZeroKnowledge);
-        input["request"]["params"]["regime"] = json!(regime);
+        input["params"]["mode"] = json!(Mode::ZeroKnowledge);
+        input["params"]["regime"] = json!(regime);
         rejects(&input);
     }
     let mut input = original;
-    input["request"]["params"]["size"] = json!(1usize << (usize::BITS - 1));
-    input["request"]["params"]["rate"] = json!(1);
-    input["request"]["params"]["folds"] = json!([usize::BITS - 2, 1]);
-    input["request"]["params"]["schedule"] = json!({"Capped": 1});
+    input["params"]["size"] = json!(1usize << (usize::BITS - 1));
+    input["layout"] = json!({
+        "rounds": [{"rate": 1, "folds": usize::BITS - 2}],
+        "final_rate": 1,
+    });
     rejects(&input);
 }

@@ -1,9 +1,14 @@
 //! WHIR: a Reed–Solomon proximity-based polynomial commitment scheme with
 //! standard and zero-knowledge modes.
 //!
-//! Start at [`ProtocolConfig`]: derive it from [`Params`], then `commit`,
-//! `prove`, `receive_commitment`, and `verify`. [`JointOpeningConfig`] opens two
-//! separately committed witnesses together.
+//! The prover calls [`ProtocolConfig::derive`] and shares [`ProtocolConfig::layout`]
+//! separately from the proof. The verifier calls [`ProtocolConfig::try_new`] with
+//! its own [`SecurityParams`] and the public [`Layout`]. [`JointOpeningConfig`]
+//! opens two separately committed witnesses together.
+//!
+//! Both commitment paths absorb the versioned protocol identifier before
+//! sampling challenges. Proofs and serialized configurations from before
+//! public layout binding are incompatible with this version.
 //!
 //! # Where things live
 //!
@@ -55,8 +60,8 @@ mod whir;
 pub use decoding::DecodingRegime;
 pub use whir::{
     params::{
-        DeriveError, JointOpeningConfig, KneeWeight, Mode, Params, ProtocolConfig, ProtocolSpec,
-        RateSchedule,
+        DeriveError, JointOpeningConfig, KneeWeight, Layout, Mode, Params, ProtocolConfig,
+        ProtocolSpec, RateSchedule, RoundLayout, SearchParams, SecurityParams,
     },
     Commitment, CommittedWitness, FirstCommitment, FirstWitness, JointCommitment, JointWitness,
     ProverClaim,
