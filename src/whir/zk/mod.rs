@@ -4,6 +4,8 @@
 
 mod binding;
 mod claims;
+#[cfg(test)]
+mod hiding_tests;
 
 use std::iter::once;
 
