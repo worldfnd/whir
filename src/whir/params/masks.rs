@@ -13,6 +13,14 @@ use crate::{
     protocols::irs_commit::{num_in_domain_queries, Config as IrsConfig},
 };
 
+/// Mask coefficients of every code beyond those that a proof uses up.
+///
+/// A proof carries the hashes of rows that it does not open. With no coefficient to spare,
+/// the witness and the opened rows determine the mask, so these hashes confirm a guess of
+/// the witness. One more leaves every entry of a closed row uniform (ePrint 2026/391,
+/// Appendix B).
+const SPARE_COEFFICIENTS: usize = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WitnessMaskConfig {
     pub num_polynomials: usize,
@@ -24,6 +32,7 @@ impl WitnessMaskConfig {
         let length = code
             .in_domain_samples()
             .checked_add(incoming)
+            .and_then(|n| n.checked_add(SPARE_COEFFICIENTS))
             .ok_or(DeriveError("dimension overflow"))?;
         if code.num_vectors() != 1 {
             return Err(DeriveError("invalid witness mask"));
@@ -87,6 +96,7 @@ pub(super) fn joint_code<F: Field>(
         commit
             .in_domain_samples()
             .checked_add(1)
+            .and_then(|n| n.checked_add(SPARE_COEFFICIENTS))
             .ok_or(DeriveError("dimension overflow"))?,
     )?;
     let basefield_blinder = allocate(degree)?;
@@ -113,6 +123,7 @@ pub(super) fn checked_code<F: Field>(
     let vector_size = payload
         .checked_add(queries)
         .and_then(|n| n.checked_add(1))
+        .and_then(|n| n.checked_add(SPARE_COEFFICIENTS))
         .and_then(|n| n.checked_add(degree))
         .ok_or(DeriveError("dimension overflow"))?;
     let commit = solve_with_num_vectors(
